@@ -406,8 +406,12 @@ func IsSelfSigned(authorityKeyID, subjectKeyID []byte, SANs []string) bool {
 
 // IsMisMatchedCert returns true if cert names(subject common name + alternative names) does not contain host
 func IsMisMatchedCert(host string, alternativeNames []string) bool {
+	// A fully qualified name may end with a dot ("example.com."); it names the
+	// same host, so compare without it.
+	host = strings.TrimSuffix(host, ".")
 	hostTokens := strings.Split(host, ".")
 	for _, alternativeName := range alternativeNames {
+		alternativeName = strings.TrimSuffix(alternativeName, ".")
 		// if not wildcard, return false if name matches the host
 		if !strings.Contains(alternativeName, "*") {
 			if strings.EqualFold(alternativeName, host) || isSameIP(alternativeName, host) {
