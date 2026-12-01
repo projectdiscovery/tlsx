@@ -195,7 +195,6 @@ func Test_SelfSignedCert_processInputItem(t *testing.T) {
 	require.ElementsMatch(t, expected, got, "could not get correct taskInputs")
 }
 
-
 func Test_CTLogsModeValidation(t *testing.T) {
 	// Test that CT logs mode and input mode cannot be used together
 	// This validation is now done in the main package, so this test should be removed
@@ -502,5 +501,28 @@ func Test_InputIPv6_processInputItem(t *testing.T) {
 			}
 			require.ElementsMatch(t, []taskInput{tt.expected}, got, "could not get correct taskInputs")
 		})
+	}
+}
+
+func Test_InputPathAndSpaces_processInputItem(t *testing.T) {
+	cases := map[string][]taskInput{
+		"example.com/":                    {{host: "example.com", port: "443"}},
+		"example.com/login?next=/":        {{host: "example.com", port: "443"}},
+		"example.com:8443/path":           {{host: "example.com", port: "8443"}},
+		" example.com ":                   {{host: "example.com", port: "443"}},
+		"https://example.com:8443/a#frag": {{host: "example.com", port: "8443"}},
+		"http://":                         nil,
+		"http://[bad":                     nil,
+	}
+	for input, expected := range cases {
+		runner := &Runner{options: &clients.Options{Ports: []string{"443"}}}
+		inputs := make(chan taskInput, 4)
+		runner.processInputItem(input, inputs)
+		close(inputs)
+		var got []taskInput
+		for task := range inputs {
+			got = append(got, task)
+		}
+		require.ElementsMatch(t, expected, got, input)
 	}
 }
