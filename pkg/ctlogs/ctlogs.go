@@ -274,6 +274,16 @@ func (service *CTLogsService) fetchNewEntries(source *CTLogSource) error {
 		return fmt.Errorf("failed to get entries: %w", err)
 	}
 
+	// a log may return fewer entries than requested (RFC 6962), so only move
+	// forward by what we actually got; an empty page is retried next poll
+	if len(entries) == 0 {
+		return nil
+	}
+	if uint64(len(entries)) > end-start {
+		entries = entries[:end-start]
+	}
+	end = start + uint64(len(entries))
+
 	if service.options.Verbose {
 		lag := sth.TreeSize - start
 		gologger.Info().Msgf("[%s] Fetched %d entries (%d-%d), TreeSize: %d, Lag: %d", 
