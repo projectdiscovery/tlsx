@@ -8,11 +8,15 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/projectdiscovery/fastdialer/fastdialer"
+	"github.com/projectdiscovery/tlsx/pkg/tlsx/clients"
 	"github.com/stretchr/testify/require"
 )
 
@@ -206,4 +210,41 @@ func TestMain(m *testing.M) {
 	} else {
 		m.Run()
 	}
+}
+
+// Scan workers share one *clients.Options, so ConnectWithOptions must not
+// mutate that struct. EnumerateCiphers must also not depend on a previous
+// ConnectWithOptions call having clamped the shared Timeout for it.
+func TestSharedOptionsAreNotMutated(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer listener.Close() //nolint:errcheck
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	_, port, err := net.SplitHostPort(listener.Addr().String())
+	require.NoError(t, err)
+
+	options := &clients.Options{}
+	options.Fastdialer, err = fastdialer.NewDialer(fastdialer.DefaultOptions)
+	require.NoError(t, err)
+	c := &Client{dialer: options.Fastdialer, options: options}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = c.ConnectWithOptions("127.0.0.1", "127.0.0.1", port, clients.ConnectOptions{})
+		}()
+	}
+	wg.Wait()
+
+	require.Zero(t, options.Timeout, "ConnectWithOptions must not mutate the caller's options")
 }
