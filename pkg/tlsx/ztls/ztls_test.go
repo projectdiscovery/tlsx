@@ -12,10 +12,13 @@ import (
 	"testing"
 
 	ctls "crypto/tls"
+	"net"
+	"sync"
 
 	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/clients"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/ztls"
+	"github.com/stretchr/testify/require"
 )
 
 func TestClientCertRequired(t *testing.T) {
@@ -275,4 +278,43 @@ func TestMisMatchedIPAddressSAN(t *testing.T) {
 	if resp.MisMatched {
 		t.Fatalf("expected certificate with IP SAN %s not to be mismatched", host)
 	}
+}
+
+// EnumerateCiphers runs from concurrent scan workers that share one
+// *clients.Options, so it must not mutate that struct.
+func TestEnumerateCiphersDoesNotMutateOptions(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer listener.Close() //nolint:errcheck
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	_, port, err := net.SplitHostPort(listener.Addr().String())
+	require.NoError(t, err)
+
+	options := &clients.Options{}
+	options.Fastdialer, err = fastdialer.NewDialer(fastdialer.DefaultOptions)
+	require.NoError(t, err)
+	client, err := ztls.New(options)
+	require.NoError(t, err)
+
+	connectOptions := clients.ConnectOptions{CipherLevel: []clients.CipherSecLevel{clients.Weak}}
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = client.EnumerateCiphers("127.0.0.1", "127.0.0.1", port, connectOptions)
+		}()
+	}
+	wg.Wait()
+
+	require.Zero(t, options.Timeout, "EnumerateCiphers must not mutate the caller's options")
+	require.Zero(t, options.CipherConcurrency, "EnumerateCiphers must not mutate the caller's options")
 }
