@@ -200,6 +200,11 @@ func (w *StandardWriter) formatStandard(output *clients.Response) ([]byte, error
 		builder.WriteString(w.aurora.Blue(strings.ToUpper(output.Version)).String())
 		builder.WriteString("]")
 	}
+	if w.options.NegotiatedProtocol && output.ALPN != "" {
+		builder.WriteString(" [")
+		builder.WriteString(w.aurora.Cyan(output.ALPN).String())
+		builder.WriteString("]")
+	}
 	if w.options.Cipher {
 		builder.WriteString(" [")
 		builder.WriteString(w.aurora.Green(output.Cipher).String())
