@@ -508,6 +508,8 @@ func Test_InputPathAndSpaces_processInputItem(t *testing.T) {
 	cases := map[string][]taskInput{
 		"example.com/":                    {{host: "example.com", port: "443"}},
 		"example.com/login?next=/":        {{host: "example.com", port: "443"}},
+		"example.com/login?next=https://other.example": {{host: "example.com", port: "443"}},
+		" 192.0.2.0/30 ": {{host: "192.0.2.0", port: "443"}, {host: "192.0.2.1", port: "443"}, {host: "192.0.2.2", port: "443"}, {host: "192.0.2.3", port: "443"}},
 		"example.com:8443/path":           {{host: "example.com", port: "8443"}},
 		" example.com ":                   {{host: "example.com", port: "443"}},
 		"https://example.com:8443/a#frag": {{host: "example.com", port: "8443"}},

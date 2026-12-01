@@ -510,22 +510,25 @@ func (r *Runner) resolveFQDN(target string) ([]string, error) {
 
 // processInputItem processes a single input item
 func (r *Runner) processInputItem(input string, inputs chan taskInput) {
+	// Type detection must see a trimmed input, otherwise a CIDR such as
+	// "192.0.2.0/30 " fails to parse and degrades to a single host below.
+	trimmed := strings.TrimSpace(input)
 	// AS Input
-	if asn.IsASN(input) {
-		r.processInputASN(input, inputs)
+	if asn.IsASN(trimmed) {
+		r.processInputASN(trimmed, inputs)
 		return
 	}
 	// CIDR input
-	if _, ipRange, _ := net.ParseCIDR(input); ipRange != nil {
-		r.processInputCIDR(input, inputs)
+	if _, ipRange, _ := net.ParseCIDR(trimmed); ipRange != nil {
+		r.processInputCIDR(trimmed, inputs)
 		return
 	}
 	if r.options.ScanAllIPs || len(r.options.IPVersion) > 0 {
-		r.processInputForMultipleIPs(input, inputs)
+		r.processInputForMultipleIPs(trimmed, inputs)
 		return
 	}
 	// Normal input
-	host, customPort := r.getHostPortFromInput(input)
+	host, customPort := r.getHostPortFromInput(trimmed)
 	if host == "" {
 		gologger.Warning().Msgf("Skipping input %q: could not find a host\n", input)
 		return
@@ -557,17 +560,18 @@ func (r *Runner) getHostPortFromInput(input string) (string, string) {
 	input = strings.TrimSpace(input)
 	host := input
 
-	if !strings.Contains(input, "://") {
-		// drop a path, query or fragment written after a bare host or host:port
-		if i := strings.IndexAny(host, "/?#"); i >= 0 {
-			host = host[:i]
-		}
-	}
-	if strings.Contains(input, "://") {
+	// Only a leading scheme makes the input a URL; "://" inside a path or
+	// query (example.com/login?next=https://other.example) does not.
+	if i := strings.Index(input, "://"); i >= 0 && !strings.ContainsAny(input[:i], "/?#") {
 		if parsed, err := url.Parse(input); err != nil {
 			return "", ""
 		} else {
 			host = parsed.Host
+		}
+	} else {
+		// drop a path, query or fragment written after a bare host or host:port
+		if i := strings.IndexAny(host, "/?#"); i >= 0 {
+			host = host[:i]
 		}
 	}
 	if strings.Contains(host, ":") {
