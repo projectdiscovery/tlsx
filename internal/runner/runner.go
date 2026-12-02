@@ -526,6 +526,10 @@ func (r *Runner) processInputItem(input string, inputs chan taskInput) {
 	}
 	// Normal input
 	host, customPort := r.getHostPortFromInput(input)
+	if host == "" {
+		gologger.Warning().Msgf("Skipping input %q: could not find a host\n", input)
+		return
+	}
 	if customPort == "" {
 		for _, port := range r.options.Ports {
 			r.processInputItemWithSni(taskInput{host: host, port: port}, inputs)
@@ -550,8 +554,15 @@ func (r *Runner) processInputItemWithSni(task taskInput, inputs chan taskInput) 
 // If no ports are found, port field is left blank and user specified ports
 // are used.
 func (r *Runner) getHostPortFromInput(input string) (string, string) {
+	input = strings.TrimSpace(input)
 	host := input
 
+	if !strings.Contains(input, "://") {
+		// drop a path, query or fragment written after a bare host or host:port
+		if i := strings.IndexAny(host, "/?#"); i >= 0 {
+			host = host[:i]
+		}
+	}
 	if strings.Contains(input, "://") {
 		if parsed, err := url.Parse(input); err != nil {
 			return "", ""
@@ -603,6 +614,10 @@ func (r *Runner) processInputCIDR(input string, inputs chan taskInput) {
 // processInputForMultipleIPs processes single input if scanall and IPVersion flag is passed
 func (r *Runner) processInputForMultipleIPs(input string, inputs chan taskInput) {
 	host, customPort := r.getHostPortFromInput(input)
+	if host == "" {
+		gologger.Warning().Msgf("Skipping input %q: could not find a host\n", input)
+		return
+	}
 	// If the host is a Domain, then perform resolution and discover all IP's
 	ipList, err := r.resolveFQDN(host)
 	if err != nil {
