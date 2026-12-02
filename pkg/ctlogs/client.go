@@ -119,8 +119,18 @@ func (c *CTLogClient) GetEntries(ctx context.Context, start, end uint64) ([]ct.L
 			c.retryCounter.Add(1)
 		}
 
-		// Wait then retry.
+		// Wait then retry, but give up as soon as the context is cancelled so
+		// shutdown does not have to sit out the whole backoff.
 		wait := backoff.Next()
-		c.opts.Sleep(wait)
+		slept := make(chan struct{})
+		go func() {
+			c.opts.Sleep(wait)
+			close(slept)
+		}()
+		select {
+		case <-slept:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 }
