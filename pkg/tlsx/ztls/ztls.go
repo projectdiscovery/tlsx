@@ -81,6 +81,10 @@ func New(options *clients.Options) (*Client, error) {
 		options: options,
 	}
 
+	if len(options.ALPN) > 0 {
+		c.tlsConfig.NextProtos = append([]string(nil), options.ALPN...)
+	}
+
 	if len(options.Ciphers) > 0 {
 		if customCiphers, err := toZTLSCiphers(options.Ciphers); err != nil {
 			return nil, errorutil.NewWithTag("ztls", "could not get ztls ciphers").Wrap(err) //nolint
@@ -177,6 +181,7 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 		Port:          port,
 		TLSConnection: "ztls",
 		ServerName:    config.ServerName,
+		ALPN:          tlsConn.ConnectionState().NegotiatedProtocol,
 	}
 	if hl != nil {
 		if hl.ServerCertificates != nil {

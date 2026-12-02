@@ -93,6 +93,8 @@ type Options struct {
 	Ciphers goflags.StringSlice
 	// TLSGroups is a list of key exchange groups to offer (ctls scan mode only)
 	TLSGroups goflags.StringSlice
+	// ALPN is the list of application protocols to offer with ALPN (ctls and ztls scan modes)
+	ALPN goflags.StringSlice
 	// CACertificate is the CA certificate for connection
 	CACertificate string
 	// MinVersion is the minimum tls version that is acceptable
@@ -116,6 +118,8 @@ type Options struct {
 	SO bool
 	// TLSVersion displays used TLS version
 	TLSVersion bool
+	// NegotiatedProtocol displays the application protocol negotiated with ALPN
+	NegotiatedProtocol bool
 	// Cipher displays used cipher
 	Cipher bool
 	// Expired displays validity of TLS certificate
@@ -212,6 +216,9 @@ type Response struct {
 	Version string `json:"tls_version,omitempty"`
 	// Cipher is the cipher for the tls request
 	Cipher string `json:"cipher,omitempty"`
+	// ALPN is the application protocol negotiated with ALPN (e.g. h2, http/1.1),
+	// empty when the server selected none or no protocols were offered
+	ALPN string `json:"alpn,omitempty"`
 	// KeyExchange is the negotiated key exchange group (e.g. X25519, X25519MLKEM768, CurveP256).
 	// In TLS 1.3 the cipher suite name no longer encodes the key agreement
 	// mechanism; this field exposes ConnectionState.CurveID so security teams

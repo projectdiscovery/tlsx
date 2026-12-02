@@ -80,6 +80,7 @@ PROBES:
    -cn                      display subject common names
    -so                      display subject organization name
    -tv, -tls-version        display used tls version
+   -np, -negotiated-protocol  display the application protocol negotiated with ALPN
    -cipher                  display used cipher
    -hash string             display certificate fingerprint hashes (md5,sha1,sha256)
    -jarm                    display jarm fingerprint hash
@@ -105,6 +106,7 @@ CONFIGURATIONS:
    -r, -resolvers string[]      list of resolvers to use
    -cc, -cacert string          client certificate authority file
    -ci, -cipher-input string[]  ciphers to use with tls connection
+   -alpn string[]           application protocols to offer with ALPN, ctls and ztls scan modes (e.g. h2,http/1.1)
    -sni string[]                tls sni hostname to use
    -rs, -random-sni             use random sni when empty
    -rps, -rev-ptr-sni           perform reverse PTR to retrieve SNI from IP

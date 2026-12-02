@@ -82,6 +82,9 @@ func New(options *clients.Options) (*Client, error) {
 		c.tlsConfig.CurvePreferences = groups
 		c.configuredGroups = names
 	}
+	if len(options.ALPN) > 0 {
+		c.tlsConfig.NextProtos = slices.Clone(options.ALPN)
+	}
 	if options.CACertificate != "" {
 		caCert, err := os.ReadFile(options.CACertificate)
 		if err != nil {
@@ -202,6 +205,7 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 		Version:             tlsVersion,
 		Cipher:              tlsCipher,
 		KeyExchange:         keyExchange,
+		ALPN:                connectionState.NegotiatedProtocol,
 		ConfiguredGroups:    slices.Clone(c.configuredGroups),
 		TLSConnection:       "ctls",
 		CertificateResponse: clients.Convertx509toResponse(c.options, hostname, leafCertificate, c.options.Cert),
