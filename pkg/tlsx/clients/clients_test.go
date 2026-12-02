@@ -94,6 +94,11 @@ func Test_matchWildCardToken(t *testing.T) {
 		{"subdomain", "subdomain", true},
 		{"foo*", "buzz", false},
 		{"*buzz", "foo", false},
+		{"api*", "API1", true},
+		{"*Buzz", "foobuzz", true},
+		{"b*Z", "BUZZ", true},
+		{"ab*ba", "aba", false},
+		{"ab*ba", "abba", true},
 	}
 	for _, test := range tests {
 		testName := fmt.Sprintf("'%s' -> '%s'", test.nameToken, test.hostToken)
@@ -267,4 +272,9 @@ func TestIsTLSRevokedSkippedUnlessEnabled(t *testing.T) {
 	assert.True(t, IsTLSRevoked(&Options{HardFail: true}, cert))
 	assert.False(t, IsTLSRevoked(&Options{Revoked: true}, nil))
 	assert.True(t, IsTLSRevoked(&Options{Revoked: true, HardFail: true}, nil))
+}
+
+func TestIsMisMatchedCertWildcardCase(t *testing.T) {
+	assert.False(t, IsMisMatchedCert("API1.EXAMPLE.COM", []string{"api*.example.com"}))
+	assert.True(t, IsMisMatchedCert("aba.example.com", []string{"ab*ba.example.com"}))
 }
