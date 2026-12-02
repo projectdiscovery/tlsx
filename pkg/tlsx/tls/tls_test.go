@@ -363,6 +363,20 @@ func TestTLSGroups(t *testing.T) {
 			wantGroups:   []string{"X25519MLKEM768"},
 		},
 		{
+			name:         "post-quantum hybrid with P-256",
+			serverGroups: []ctls.CurveID{ctls.SecP256r1MLKEM768},
+			clientGroups: []string{"SecP256r1MLKEM768"},
+			wantKeyEx:    "SecP256r1MLKEM768",
+			wantGroups:   []string{"SecP256r1MLKEM768"},
+		},
+		{
+			name:         "post-quantum hybrid with P-384",
+			serverGroups: []ctls.CurveID{ctls.SecP384r1MLKEM1024},
+			clientGroups: []string{"SecP384r1MLKEM1024"},
+			wantKeyEx:    "SecP384r1MLKEM1024",
+			wantGroups:   []string{"SecP384r1MLKEM1024"},
+		},
+		{
 			name:         "classical only",
 			clientGroups: []string{"x25519"},
 			wantKeyEx:    "X25519",
