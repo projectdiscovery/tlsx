@@ -43,10 +43,13 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 
 	// timeout cannot be zero(If GOOS==windows it should be on average 3)
 	// this timeout will be used by os.exec context
-	if c.options.Timeout < 3 {
-		c.options.Timeout = 3
+	// Clamp locally: scan workers share one *clients.Options, so writing
+	// the default back would race between hosts.
+	timeout := c.options.Timeout
+	if timeout < 3 {
+		timeout = 3
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(c.options.Timeout)*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Second)
 	defer cancel()
 
 	// validate dialer before using
@@ -120,12 +123,19 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 	opensslOpts.SkipCertParse = true
 	gologger.Debug().Label(PkgTag).Msgf("Starting cipher enumeration with %v ciphers in %v", len(toEnumerate), options.VersionTLS)
 
+	// Same floor as ConnectWithOptions; a zero timeout would expire every
+	// probe context instantly.
+	timeout := c.options.Timeout
+	if timeout < 3 {
+		timeout = 3
+	}
+
 	for _, v := range toEnumerate {
 		func() {
 			opensslOpts.Cipher = []string{v}
 			stats.IncrementOpensslTLSConnections()
 
-			ctx, cancel := context.WithTimeout(context.TODO(), time.Duration(c.options.Timeout)*time.Second)
+			ctx, cancel := context.WithTimeout(context.TODO(), time.Duration(timeout)*time.Second)
 			defer cancel()
 
 			if resp, errx := getResponse(ctx, opensslOpts); errx == nil && resp.Session.Cipher != "0000" {
