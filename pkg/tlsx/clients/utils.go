@@ -120,11 +120,14 @@ func GetConn(ctx context.Context, hostname, ip, port string, inputOpts *Options)
 	if rawConn == nil {
 		return nil, errkit.Newf("could not connect to %s", address)
 	}
-	if inputOpts.Timeout == 0 {
-		inputOpts.Timeout = 5
+	// the options are shared by every scan worker, so the default is applied
+	// to a local value instead of being written back
+	timeout := inputOpts.Timeout
+	if timeout == 0 {
+		timeout = 5
 	}
 	// will set both read and write deadline
-	err = rawConn.SetDeadline(time.Now().Add(time.Duration(inputOpts.Timeout) * time.Second))
+	err = rawConn.SetDeadline(time.Now().Add(time.Duration(timeout) * time.Second))
 	return rawConn, err
 }
 
