@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -82,4 +83,28 @@ func TestCertificateAlgorithmsUnknown(t *testing.T) {
 	require.Empty(t, AlgorithmName(x509.UnknownSignatureAlgorithm))
 	require.Empty(t, AlgorithmName(zx509.UnknownPublicKeyAlgorithm))
 	require.Zero(t, PublicKeyBits(nil))
+}
+
+func TestCertificateAlgorithmsMLDSA(t *testing.T) {
+	key, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	require.NoError(t, err)
+	der := selfSignedDER(t, key)
+
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	require.Equal(t, "ML-DSA", AlgorithmName(cert.PublicKeyAlgorithm))
+	require.Zero(t, PublicKeyBits(cert.PublicKey))
+	require.Equal(t, "ML-DSA-65", AlgorithmName(cert.SignatureAlgorithm))
+
+	response := Convertx509toResponse(&Options{}, "algorithms.test", cert, false)
+	require.Equal(t, "ML-DSA", response.PublicKeyAlgorithm)
+	require.Zero(t, response.PublicKeyBits)
+	require.Equal(t, "ML-DSA-65", response.SignatureAlgorithm)
+
+	// zcrypto does not know ML-DSA, so ztls scans report it as empty
+	zcert, err := zx509.ParseCertificate(der)
+	require.NoError(t, err)
+	require.Empty(t, AlgorithmName(zcert.PublicKeyAlgorithm))
+	require.Empty(t, AlgorithmName(zcert.SignatureAlgorithm))
+	require.Zero(t, PublicKeyBits(zcert.PublicKey))
 }

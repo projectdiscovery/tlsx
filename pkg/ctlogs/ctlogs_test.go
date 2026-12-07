@@ -1,6 +1,9 @@
 package ctlogs
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -242,4 +245,26 @@ func TestCertificateResponseFields(t *testing.T) {
 	assert.NotEmpty(t, certResp.FingerprintHash.MD5)
 	assert.NotEmpty(t, certResp.FingerprintHash.SHA1)
 	assert.NotEmpty(t, certResp.FingerprintHash.SHA256)
+}
+
+func TestCertificateToResponseAlgorithms(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "ctlogs.test"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		DNSNames:     []string{"ctlogs.test"},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+
+	response := ConvertCertificateToResponse(cert, "Test Log Source", false)
+	require.NotNil(t, response.CertificateResponse)
+	assert.Equal(t, "ECDSA", response.CertificateResponse.PublicKeyAlgorithm)
+	assert.Equal(t, 256, response.CertificateResponse.PublicKeyBits)
+	assert.Equal(t, "ECDSA-SHA256", response.CertificateResponse.SignatureAlgorithm)
 }

@@ -11,8 +11,9 @@ import (
 
 // AlgorithmName returns the name of a certificate public key or signature
 // algorithm, and an empty string for one the parser did not recognise.
-// crypto/x509 and zcrypto share the same names, so output does not depend on
-// the scan mode.
+// crypto/x509 and zcrypto share the same names for the algorithms both
+// understand, but zcrypto predates ML-DSA, so ztls scans report an empty
+// algorithm for ML-DSA certificates where ctls scans report ML-DSA.
 func AlgorithmName[T interface {
 	~int
 	String() string
