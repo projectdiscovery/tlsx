@@ -200,6 +200,18 @@ func (w *StandardWriter) formatStandard(output *clients.Response) ([]byte, error
 		builder.WriteString(w.aurora.Blue(strings.ToUpper(output.Version)).String())
 		builder.WriteString("]")
 	}
+	if w.options.PostQuantum && output.PostQuantum != nil {
+		if output.PostQuantum.KeyExchange != "" {
+			builder.WriteString(" [")
+			builder.WriteString(w.aurora.Cyan("kex:" + output.PostQuantum.KeyExchange).String())
+			builder.WriteString("]")
+		}
+		if output.PostQuantum.Certificate != "" {
+			builder.WriteString(" [")
+			builder.WriteString(w.aurora.Cyan("cert:" + output.PostQuantum.Certificate).String())
+			builder.WriteString("]")
+		}
+	}
 	if w.options.NegotiatedProtocol && output.ALPN != "" {
 		builder.WriteString(" [")
 		builder.WriteString(w.aurora.Cyan(output.ALPN).String())

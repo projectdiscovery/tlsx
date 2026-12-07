@@ -118,6 +118,8 @@ type Options struct {
 	SO bool
 	// TLSVersion displays used TLS version
 	TLSVersion bool
+	// PostQuantum displays the post-quantum readiness of the key exchange and certificate
+	PostQuantum bool
 	// NegotiatedProtocol displays the application protocol negotiated with ALPN
 	NegotiatedProtocol bool
 	// Cipher displays used cipher
@@ -218,6 +220,9 @@ type Response struct {
 	Version string `json:"tls_version,omitempty"`
 	// Cipher is the cipher for the tls request
 	Cipher string `json:"cipher,omitempty"`
+	// PostQuantum is the post-quantum readiness of the key exchange and the
+	// leaf certificate
+	PostQuantum *PostQuantum `json:"post_quantum,omitempty"`
 	// ALPN is the application protocol negotiated with ALPN (e.g. h2, http/1.1),
 	// empty when the server selected none or no protocols were offered
 	ALPN string `json:"alpn,omitempty"`

@@ -81,6 +81,7 @@ PROBES:
    -so                      display subject organization name
    -tv, -tls-version        display used tls version
    -np, -negotiated-protocol  display the application protocol negotiated with ALPN
+   -pq, -post-quantum       display post-quantum readiness of the key exchange and certificate (pq, hybrid, classical)
    -cipher                  display used cipher
    -hash string             display certificate fingerprint hashes (md5,sha1,sha256)
    -jarm                    display jarm fingerprint hash
