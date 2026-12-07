@@ -264,7 +264,7 @@ func TestCertificateToResponseAlgorithms(t *testing.T) {
 
 	response := ConvertCertificateToResponse(cert, "Test Log Source", false)
 	require.NotNil(t, response.CertificateResponse)
-	assert.Equal(t, "ECDSA", response.CertificateResponse.PublicKeyAlgorithm)
-	assert.Equal(t, 256, response.CertificateResponse.PublicKeyBits)
-	assert.Equal(t, "ECDSA-SHA256", response.CertificateResponse.SignatureAlgorithm)
+	assert.Equal(t, "ECDSA", response.PublicKeyAlgorithm)
+	assert.Equal(t, 256, response.PublicKeyBits)
+	assert.Equal(t, "ECDSA-SHA256", response.SignatureAlgorithm)
 }
