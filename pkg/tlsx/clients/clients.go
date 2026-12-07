@@ -344,6 +344,12 @@ type CertificateResponse struct {
 	Certificate string `json:"certificate,omitempty"`
 	// WildCardCert is true if tls certificate is a wildcard certificate
 	WildCardCert bool `json:"wildcard_certificate,omitempty"`
+	// PublicKeyAlgorithm is the algorithm of the certificate public key (e.g. RSA, ECDSA)
+	PublicKeyAlgorithm string `json:"public_key_algorithm,omitempty"`
+	// PublicKeyBits is the size of the certificate public key in bits
+	PublicKeyBits int `json:"public_key_bits,omitempty"`
+	// SignatureAlgorithm is the algorithm the issuer signed the certificate with (e.g. SHA256-RSA)
+	SignatureAlgorithm string `json:"signature_algorithm,omitempty"`
 }
 
 // CertificateDistinguishedName is a distinguished certificate name

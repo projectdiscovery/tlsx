@@ -424,6 +424,10 @@ func ConvertCertificateToResponseWithMeta(cert *x509.Certificate, sourceName str
 		Expired:      cert.NotAfter.Before(now),
 		SelfSigned:   clients.IsSelfSigned(cert.AuthorityKeyId, cert.SubjectKeyId, cert.DNSNames),
 		WildCardCert: clients.IsWildCardCert(cert.DNSNames),
+
+		PublicKeyAlgorithm: clients.AlgorithmName(cert.PublicKeyAlgorithm),
+		PublicKeyBits:      clients.PublicKeyBits(cert.PublicKey),
+		SignatureAlgorithm: clients.AlgorithmName(cert.SignatureAlgorithm),
 	}
 
 	// Add organization information
