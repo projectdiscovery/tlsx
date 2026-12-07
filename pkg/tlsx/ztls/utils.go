@@ -61,7 +61,10 @@ func ConvertCertificateToResponse(options *clients.Options, hostname string, cer
 			SHA1:   clients.SHA1Fingerprint(cert.Raw),
 			SHA256: clients.SHA256Fingerprint(cert.Raw),
 		},
-		Serial: clients.FormatToSerialNumber(cert.SerialNumber),
+		Serial:             clients.FormatToSerialNumber(cert.SerialNumber),
+		PublicKeyAlgorithm: clients.AlgorithmName(cert.PublicKeyAlgorithm),
+		PublicKeyBits:      clients.PublicKeyBits(cert.PublicKey),
+		SignatureAlgorithm: clients.AlgorithmName(cert.SignatureAlgorithm),
 	}
 	if options.DisplayDns {
 		response.Domains = clients.GetUniqueDomainsFromCert(response)

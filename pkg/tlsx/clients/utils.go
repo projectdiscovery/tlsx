@@ -37,7 +37,10 @@ func Convertx509toResponse(options *Options, hostname string, cert *x509.Certifi
 			SHA1:   SHA1Fingerprint(cert.Raw),
 			SHA256: SHA256Fingerprint(cert.Raw),
 		},
-		Serial: FormatToSerialNumber(cert.SerialNumber),
+		Serial:             FormatToSerialNumber(cert.SerialNumber),
+		PublicKeyAlgorithm: AlgorithmName(cert.PublicKeyAlgorithm),
+		PublicKeyBits:      PublicKeyBits(cert.PublicKey),
+		SignatureAlgorithm: AlgorithmName(cert.SignatureAlgorithm),
 	}
 	response.IssuerDN = ParseASN1DNSequenceWithZpkixOrDefault(cert.RawIssuer, cert.Issuer.String())
 	response.SubjectDN = ParseASN1DNSequenceWithZpkixOrDefault(cert.RawSubject, cert.Subject.String())
