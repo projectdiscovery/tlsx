@@ -174,8 +174,7 @@ func (service *CTLogsService) initLogSource(ctx context.Context, logInfo CTLogIn
 	case StartBeginning:
 		startSize = 0
 	case StartCustom:
-		sourceID := FormatSourceID(logInfo.Description)
-		if idx, ok := service.options.CustomStartIndices[sourceID]; ok {
+		if idx, ok := customStartIndex(service.options.CustomStartIndices, logInfo); ok {
 			startSize = idx
 		} else {
 			startSize = 0
@@ -197,6 +196,19 @@ func (service *CTLogsService) initLogSource(ctx context.Context, logInfo CTLogIn
 		WindowSize: 1000,         // Process entries in chunks of 1000
 	}
 	return source, nil
+}
+
+// customStartIndex looks up the start index configured for a log, keyed by
+// either its source ID or its URL.
+func customStartIndex(indices map[string]uint64, logInfo CTLogInfo) (uint64, bool) {
+	sourceID := FormatSourceID(logInfo.Description)
+	logURL := strings.TrimSuffix(logInfo.URL, "/")
+	for key, idx := range indices {
+		if FormatSourceID(key) == sourceID || strings.EqualFold(strings.TrimSuffix(key, "/"), logURL) {
+			return idx, true
+		}
+	}
+	return 0, false
 }
 
 // Start begins streaming from all CT log sources
