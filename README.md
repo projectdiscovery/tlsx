@@ -89,6 +89,7 @@ PROBES:
    -tps, -probe-status      display tls probe status
    -ve, -version-enum       enumerate and display supported tls versions
    -ce, -cipher-enum        enumerate and display supported cipher
+   -ge, -group-enum         enumerate and display supported key exchange groups (ctls, auto scan mode)
    -ct, -cipher-type value  ciphers types to enumerate. possible values: all/secure/insecure/weak (comma-separated) (default all)
    -ch, -client-hello       include client hello in json output (ztls mode only)
    -sh, -server-hello       include server hello in json output (ztls mode only)

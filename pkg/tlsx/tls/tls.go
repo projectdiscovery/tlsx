@@ -350,6 +350,55 @@ func (c *Client) SupportedTLSVersions() ([]string, error) {
 	return SupportedTlsVersions, nil
 }
 
+// EnumerateGroups returns the key exchange groups the server accepts, found by
+// offering each supported group on its own.
+func (c *Client) EnumerateGroups(hostname, ip, port string, options clients.ConnectOptions) ([]string, error) {
+	baseCfg, err := c.getConfig(hostname, ip, port, options)
+	if err != nil {
+		return nil, errorutil.NewWithErr(err).Msgf("failed to setup cfg") //nolint
+	}
+	gologger.Debug().Label("ctls").Msgf("Starting group enumeration with %v groups", len(SupportedTLSGroups))
+
+	enumeratedGroups := []string{}
+	for _, name := range SupportedTLSGroups {
+		config := baseCfg.Clone()
+		config.CurvePreferences = []tls.CurveID{tlsGroups[name]}
+		if c.negotiatesGroup(hostname, ip, port, config) {
+			enumeratedGroups = append(enumeratedGroups, name)
+		}
+	}
+	return enumeratedGroups, nil
+}
+
+// negotiatesGroup reports whether a handshake with config ends on the single
+// group it offers. A handshake can succeed without it, e.g. on a static RSA
+// key exchange.
+func (c *Client) negotiatesGroup(hostname, ip, port string, config *tls.Config) bool {
+	// Clamp locally instead of mutating c.options: scan workers share one
+	// *clients.Options, so writing defaults here would race between hosts.
+	timeout := c.options.Timeout
+	if timeout <= 0 {
+		timeout = 5
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Second)
+	defer cancel()
+
+	rawConn, err := clients.GetConn(ctx, hostname, ip, port, c.options)
+	if err != nil {
+		return false
+	}
+	conn := tls.Client(rawConn, config)
+	defer func() {
+		_ = conn.Close()
+	}()
+
+	// a server asking for a client certificate has already completed the key exchange
+	if err := conn.HandshakeContext(ctx); err != nil && !clients.IsClientCertRequiredError(err) {
+		return false
+	}
+	return conn.ConnectionState().CurveID == config.CurvePreferences[0]
+}
+
 // SupportedTLSCiphers returns the list of standard tls library supported ciphers
 func (c *Client) SupportedTLSCiphers() ([]string, error) {
 	return AllCiphersNames, nil

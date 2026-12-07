@@ -157,6 +157,8 @@ type Options struct {
 	TlsVersionsEnum bool
 	// TlsCiphersEnum enumerates supported ciphers per TLS protocol
 	TlsCiphersEnum bool
+	// TlsGroupsEnum enumerates supported key exchange groups
+	TlsGroupsEnum bool
 	// TLSCipherSecLevel
 	TLsCipherLevel []string
 	// ClientHello include client hello (only ztls)
@@ -241,6 +243,7 @@ type Response struct {
 	ServerName         string                 `json:"sni,omitempty"`
 	VersionEnum        []string               `json:"version_enum,omitempty"`
 	TlsCiphers         []TlsCiphers           `json:"cipher_enum,omitempty"`
+	GroupEnum          []string               `json:"group_enum,omitempty"`
 	ClientHello        *ztls.ClientHello      `json:"client_hello,omitempty"`
 	ServerHello        *ztls.ServerHello      `json:"servers_hello,omitempty"`
 	ClientCertRequired *bool                  `json:"client_cert_required,omitempty"`

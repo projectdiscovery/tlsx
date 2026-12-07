@@ -141,3 +141,24 @@ func TestNewScanMode(t *testing.T) {
 		})
 	}
 }
+
+// TestGroupEnumScanMode ensures group enumeration is refused by the engines
+// that cannot restrict the groups they offer, instead of returning nothing.
+func TestGroupEnumScanMode(t *testing.T) {
+	dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dialer.Close()
+
+	for _, mode := range []string{"ztls", "openssl"} {
+		if _, err := tlsx.New(&clients.Options{ScanMode: mode, TlsGroupsEnum: true, Fastdialer: dialer}); err == nil {
+			t.Errorf("expected error for group enum with scan mode %q", mode)
+		}
+	}
+	for _, mode := range []string{"", "ctls", "auto"} {
+		if _, err := tlsx.New(&clients.Options{ScanMode: mode, TlsGroupsEnum: true, Fastdialer: dialer}); err != nil {
+			t.Errorf("unexpected error for group enum with scan mode %q: %v", mode, err)
+		}
+	}
+}

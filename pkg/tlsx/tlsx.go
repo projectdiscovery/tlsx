@@ -22,6 +22,12 @@ type Service struct {
 	client  clients.Implementation
 }
 
+// groupEnumerator is implemented by the clients that can restrict the key
+// exchange groups they offer.
+type groupEnumerator interface {
+	EnumerateGroups(hostname, ip, port string, options clients.ConnectOptions) ([]string, error)
+}
+
 // New creates a new tlsx service module
 func New(options *clients.Options) (*Service, error) {
 	// other backends don't support restricting key exchange groups, and auto
@@ -60,6 +66,9 @@ func New(options *clients.Options) (*Service, error) {
 	}
 	if err != nil {
 		return nil, errorutil.NewWithTag("auto", "could not create tls service").Wrap(err) //nolint
+	}
+	if _, ok := service.client.(groupEnumerator); options.TlsGroupsEnum && !ok {
+		return nil, errkit.Newf("group-enum is not supported with %v scan mode (supported: ctls, auto)", options.ScanMode)
 	}
 	return service, nil
 }
@@ -111,6 +120,10 @@ func (s *Service) ConnectWithOptions(host, ip, port string, options clients.Conn
 			return resp, err
 		}
 		resp.JarmHash = jarmhash
+	}
+
+	if enumerator, ok := s.client.(groupEnumerator); ok && s.options.TlsGroupsEnum {
+		resp.GroupEnum, _ = enumerator.EnumerateGroups(host, ip, port, options)
 	}
 
 	if s.options.TlsVersionsEnum {

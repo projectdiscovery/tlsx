@@ -281,6 +281,16 @@ func (w *StandardWriter) formatStandard(output *clients.Response) ([]byte, error
 		builder.WriteString("]")
 	}
 
+	if w.options.TlsGroupsEnum && len(output.GroupEnum) > 0 {
+		groups := w.aurora.Magenta(strings.Join(output.GroupEnum, ",")).String()
+		if w.options.TlsCiphersEnum {
+			// cipher enumeration prints one prefixed line per tls version
+			_, _ = fmt.Fprintf(builder, "%v [%v]\n", outputPrefix, groups)
+		} else {
+			_, _ = fmt.Fprintf(builder, " [%v]", groups)
+		}
+	}
+
 	if w.options.TlsCiphersEnum {
 		for _, v := range output.TlsCiphers {
 			ct := v.Ciphers.ColorCode(w.aurora)
