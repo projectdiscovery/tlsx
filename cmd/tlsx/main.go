@@ -76,6 +76,7 @@ func readFlags(args ...string) error {
 		flagSet.BoolVar(&options.SO, "so", false, "display subject organization name"),
 		flagSet.BoolVarP(&options.TLSVersion, "tls-version", "tv", false, "display used tls version"),
 		flagSet.BoolVarP(&options.NegotiatedProtocol, "negotiated-protocol", "np", false, "display the application protocol negotiated with ALPN"),
+		flagSet.BoolVarP(&options.PostQuantum, "post-quantum", "pq", false, "display post-quantum readiness of the key exchange and certificate (pq, hybrid, classical)"),
 		flagSet.BoolVar(&options.Cipher, "cipher", false, "display used cipher"),
 		flagSet.StringVar(&options.Hash, "hash", "", "display certificate fingerprint hashes (md5,sha1,sha256)"),
 		flagSet.BoolVar(&options.Jarm, "jarm", false, "display jarm fingerprint hash"),

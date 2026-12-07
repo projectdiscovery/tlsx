@@ -113,6 +113,8 @@ func (s *Service) ConnectWithOptions(host, ip, port string, options clients.Conn
 		return nil, wrappedErr
 	}
 
+	resp.PostQuantum = clients.ClassifyPostQuantum(resp)
+
 	if s.options.Jarm {
 		port, _ := strconv.Atoi(port)
 		jarmhash, err := jarm.HashWithDialer(s.options.Fastdialer, host, port, s.options.Timeout)
