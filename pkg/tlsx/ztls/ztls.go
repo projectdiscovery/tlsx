@@ -358,18 +358,18 @@ func (c *Client) getConfig(hostname, ip, port string, options clients.ConnectOpt
 		return nil, errorutil.NewWithTag("ztls", "cipher enum with version %v not implemented", options.VersionTLS) //nolint
 	}
 
-	config := c.tlsConfig
+	// Work on a copy: the per-call settings below must not leak into the
+	// client's shared config, which other connections read concurrently.
+	config := c.tlsConfig.Clone()
 	if config.ServerName == "" {
-		cfg := config.Clone()
 		if options.SNI != "" {
-			cfg.ServerName = options.SNI
+			config.ServerName = options.SNI
 		} else if iputil.IsIP(hostname) && c.options.RandomForEmptyServerName {
 			// using a random sni will return the default server certificate
-			cfg.ServerName = xid.New().String()
+			config.ServerName = xid.New().String()
 		} else {
-			cfg.ServerName = hostname
+			config.ServerName = hostname
 		}
-		config = cfg
 	}
 
 	if options.VersionTLS != "" {
@@ -386,7 +386,7 @@ func (c *Client) getConfig(hostname, ip, port string, options clients.ConnectOpt
 		if err != nil {
 			return nil, errorutil.NewWithTag("ztls", "could not get tls ciphers").Wrap(err) //nolint
 		}
-		c.tlsConfig.CipherSuites = customCiphers
+		config.CipherSuites = customCiphers
 	}
 	return config, nil
 }
