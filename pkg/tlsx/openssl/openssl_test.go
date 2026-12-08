@@ -204,6 +204,44 @@ func TestClientCertRequired(t *testing.T) {
 	}
 }
 
+func TestGetOpenSSLOptsCiphers(t *testing.T) {
+	if len(AllCiphersNames) < 2 {
+		t.Skip("need at least 2 openssl ciphers")
+	}
+	clientCipher := AllCiphersNames[0]
+	connectCipher := AllCiphersNames[1]
+
+	t.Run("falls back to client options ciphers", func(t *testing.T) {
+		client := &Client{options: &clients.Options{Ciphers: []string{clientCipher}}}
+		opts, err := client.getOpenSSLopts("example.com", "", "443", clients.ConnectOptions{})
+		require.Nil(t, err)
+		require.Equal(t, []string{clientCipher}, opts.Cipher)
+	})
+
+	t.Run("connect options ciphers override client options ciphers", func(t *testing.T) {
+		client := &Client{options: &clients.Options{Ciphers: []string{clientCipher}}}
+		opts, err := client.getOpenSSLopts("example.com", "", "443", clients.ConnectOptions{Ciphers: []string{connectCipher}})
+		require.Nil(t, err)
+		require.Equal(t, []string{connectCipher}, opts.Cipher)
+	})
+
+	t.Run("cipher enum mode ignores client options ciphers", func(t *testing.T) {
+		client := &Client{options: &clients.Options{Ciphers: []string{clientCipher}}}
+		opts, err := client.getOpenSSLopts("example.com", "", "443", clients.ConnectOptions{
+			EnumMode:   clients.Cipher,
+			VersionTLS: "tls12",
+		})
+		require.Nil(t, err)
+		require.Empty(t, opts.Cipher)
+	})
+
+	t.Run("invalid client options cipher returns error", func(t *testing.T) {
+		client := &Client{options: &clients.Options{Ciphers: []string{"NOT_A_VALID_CIPHER"}}}
+		_, err := client.getOpenSSLopts("example.com", "", "443", clients.ConnectOptions{})
+		require.NotNil(t, err)
+	})
+}
+
 func TestMain(m *testing.M) {
 	if !IsAvailable() {
 		log.Print(ErrNotAvailable)
