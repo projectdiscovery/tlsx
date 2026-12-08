@@ -45,6 +45,7 @@ type Runner struct {
 	fastDialer   *fastdialer.Dialer
 	options      *clients.Options
 	dnsclient    *dnsx.DNSX
+	ptrclient    *dnsx.DNSX // set only with -rev-ptr-sni
 	pdcpWriter   *pdcp.UploadWriter
 }
 
@@ -135,6 +136,16 @@ func New(options *clients.Options) (*Runner, error) {
 		return nil, err
 	}
 	runner.dnsclient = dnsclient
+
+	if options.ReversePtrSNI {
+		ptrOptions := dnsOptions
+		ptrOptions.QuestionTypes = []uint16{dns.TypePTR}
+		ptrclient, err := dnsx.New(ptrOptions)
+		if err != nil {
+			return nil, err
+		}
+		runner.ptrclient = ptrclient
+	}
 
 	outputWriter, err := output.New(options)
 	if err != nil {
@@ -412,6 +423,10 @@ func (r *Runner) processInputElementWorker(ctx context.Context, inputs chan task
 				gologger.Info().Msgf("Processing input %s:%s", task.host, task.port)
 			}
 
+			if task.sni == "" {
+				task.sni = r.reversePtrSNI(task.host)
+			}
+
 			response, err := tlsxService.ConnectWithOptions(task.host, task.ip, task.port, clients.ConnectOptions{SNI: task.sni})
 			if err != nil {
 				gologger.Warning().Msgf("Could not connect input %s: %s", task.Address(), err)
@@ -433,6 +448,21 @@ func (r *Runner) processInputElementWorker(ctx context.Context, inputs chan task
 			}
 		}
 	}
+}
+
+// reversePtrSNI returns the PTR name of an IP host to be used as SNI when
+// -rev-ptr-sni is set. It returns an empty string if there is nothing to use.
+func (r *Runner) reversePtrSNI(host string) string {
+	// -random-sni takes precedence over the PTR name
+	if r.ptrclient == nil || r.options.RandomForEmptyServerName || !iputil.IsIP(host) {
+		return ""
+	}
+	dnsData, err := r.ptrclient.QueryOne(host)
+	if err != nil || dnsData == nil || len(dnsData.PTR) == 0 {
+		gologger.Debug().Msgf("Could not get PTR record for %s: %v", host, err)
+		return ""
+	}
+	return strings.TrimSuffix(dnsData.PTR[0], ".")
 }
 
 // normalizeAndQueueInputs normalizes the inputs and queues them for execution
