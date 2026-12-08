@@ -72,10 +72,17 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 	if err != nil {
 		return nil, err
 	}
+	// verification needs the leaf and its intermediates from the same handshake
+	opensslOpts.CertChain = c.options.VerifyServerCertificate
 	// Here _ contains handshake errors and other errors returned by openssl
 	resp, errx := getResponse(ctx, opensslOpts)
 	if errx != nil {
 		return nil, errx.Msgf("failed to response from openssl").WithTag(PkgTag) //nolint
+	}
+	if c.options.VerifyServerCertificate {
+		if err := c.verifyServerCertificate(resp.AllCerts[0], resp.AllCerts[1:], opensslOpts.ServerName, hostname, ip); err != nil {
+			return nil, err
+		}
 	}
 
 	now := time.Now()
@@ -93,11 +100,6 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 		ClientCertRequired:  &resp.ClientCertRequired,
 	}
 	certs := getCertChain(ctx, opensslOpts)
-	if c.options.VerifyServerCertificate {
-		if err := c.verifyServerCertificate(resp.AllCerts[0], certs, opensslOpts.ServerName, hostname, ip); err != nil {
-			return nil, err
-		}
-	}
 	response.Untrusted = clients.IsUntrustedCA(certs)
 
 	// Note: openssl s_client does not return server certificate if certificate chain is requested
