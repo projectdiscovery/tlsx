@@ -504,3 +504,38 @@ func Test_InputIPv6_processInputItem(t *testing.T) {
 		})
 	}
 }
+
+func Test_InputHostForms_processInputItem(t *testing.T) {
+	runner := &Runner{options: &clients.Options{Ports: []string{"443"}}}
+
+	tests := []struct {
+		input    string
+		expected []taskInput
+	}{
+		{input: "example.com/", expected: []taskInput{{host: "example.com", port: "443"}}},
+		{input: "example.com/login", expected: []taskInput{{host: "example.com", port: "443"}}},
+		{input: "example.com:8443/login?next=/a#top", expected: []taskInput{{host: "example.com", port: "8443"}}},
+		{input: "example.com?x=1", expected: []taskInput{{host: "example.com", port: "443"}}},
+		{input: "[2001:db8::1]/x", expected: []taskInput{{host: "2001:db8::1", port: "443"}}},
+		{input: "  example.com  ", expected: []taskInput{{host: "example.com", port: "443"}}},
+		{input: " https://example.com:8443/x ", expected: []taskInput{{host: "example.com", port: "8443"}}},
+		// no host: skipped instead of queued with an empty host
+		{input: "http://", expected: nil},
+		{input: "http://[bad", expected: nil},
+		{input: "/only/a/path", expected: nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			inputs := make(chan taskInput)
+			go func() {
+				runner.processInputItem(tt.input, inputs)
+				defer close(inputs)
+			}()
+			var got []taskInput
+			for task := range inputs {
+				got = append(got, task)
+			}
+			require.ElementsMatch(t, tt.expected, got)
+		})
+	}
+}
