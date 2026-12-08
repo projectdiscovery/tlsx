@@ -13,11 +13,12 @@ import (
 )
 
 var (
-	ErrParse          = errorutils.NewWithTag("openssl", "failed to parse openssl response")    //nolint
-	ErrCertParse      = errorutils.NewWithTag("openssl", "failed to parse server certificate")  //nolint
-	ErrNotImplemented = errorutils.NewWithTag("openssl", "feature not implemented")             //nolint
-	ErrNotAvailable   = errorutils.NewWithTag("openssl", "executable not installed or in PATH") //nolint
-	ErrNoSession      = errorutils.NewWithTag("openssl", "session not created/found")           //nolint
+	ErrParse             = errorutils.NewWithTag("openssl", "failed to parse openssl response")                       //nolint
+	ErrCertParse         = errorutils.NewWithTag("openssl", "failed to parse server certificate")                     //nolint
+	ErrNotImplemented    = errorutils.NewWithTag("openssl", "feature not implemented")                                //nolint
+	ErrNotAvailable      = errorutils.NewWithTag("openssl", "executable not installed or in PATH")                    //nolint
+	ErrNoSession         = errorutils.NewWithTag("openssl", "session not created/found")                              //nolint
+	ErrProxyNotSupported = errorutils.NewWithTag("openssl", "socks5 proxy is not supported by the openssl scan mode") //nolint
 )
 
 var (
