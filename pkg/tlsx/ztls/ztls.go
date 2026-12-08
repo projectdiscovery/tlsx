@@ -238,15 +238,15 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 		return enumeratedCiphers, nil
 	}
 
-	// Internal validation to prevent deadlocks if options are not clamped elsewhere.
-	if c.options.Timeout <= 0 {
-		c.options.Timeout = 5
+	// Clamp on local copies: scan workers share c.options, so it must not be written here.
+	timeout := c.options.Timeout
+	if timeout <= 0 {
+		timeout = 5
 	}
-	if c.options.CipherConcurrency <= 0 {
-		c.options.CipherConcurrency = 1
-	}
-
 	threads := c.options.CipherConcurrency
+	if threads <= 0 {
+		threads = 1
+	}
 	if len(toEnumerate) < threads {
 		threads = len(toEnumerate)
 	}
@@ -281,7 +281,7 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 		ciphersCh = make(chan string)
 	)
 	enumerate := func(v string) {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(c.options.Timeout)*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Second)
 		defer cancel()
 
 		baseConn, err := pool.Acquire(ctx)

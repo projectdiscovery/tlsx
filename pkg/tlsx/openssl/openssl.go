@@ -34,6 +34,16 @@ func New(options *clients.Options) (*Client, error) {
 	return c, nil
 }
 
+// scanTimeout returns the timeout of an openssl probe: the configured one, but
+// never below 3 seconds, since it bounds the os.Exec context.
+func (c *Client) scanTimeout() time.Duration {
+	timeout := c.options.Timeout
+	if timeout < 3 {
+		timeout = 3
+	}
+	return time.Duration(timeout) * time.Second
+}
+
 // Connect connects to a host and grabs the response data
 func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.ConnectOptions) (*clients.Response, error) {
 	opensslOpts, errx := c.getOpenSSLopts(hostname, ip, port, options)
@@ -43,10 +53,8 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 
 	// timeout cannot be zero(If GOOS==windows it should be on average 3)
 	// this timeout will be used by os.exec context
-	if c.options.Timeout < 3 {
-		c.options.Timeout = 3
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(c.options.Timeout)*time.Second)
+	// Clamp a local copy: scan workers share c.options, so it must not be written here.
+	ctx, cancel := context.WithTimeout(context.Background(), c.scanTimeout())
 	defer cancel()
 
 	// validate dialer before using
@@ -125,7 +133,7 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 			opensslOpts.Cipher = []string{v}
 			stats.IncrementOpensslTLSConnections()
 
-			ctx, cancel := context.WithTimeout(context.TODO(), time.Duration(c.options.Timeout)*time.Second)
+			ctx, cancel := context.WithTimeout(context.TODO(), c.scanTimeout())
 			defer cancel()
 
 			if resp, errx := getResponse(ctx, opensslOpts); errx == nil && resp.Session.Cipher != "0000" {
