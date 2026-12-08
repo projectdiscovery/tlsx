@@ -5,11 +5,15 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -236,6 +240,75 @@ func TestGetOpenSSLOptsCiphers(t *testing.T) {
 		client := &Client{options: &clients.Options{Ciphers: []string{"NOT_A_VALID_CIPHER"}}}
 		_, err := client.getOpenSSLopts("example.com", "", "443", clients.ConnectOptions{})
 		require.NotNil(t, err)
+	})
+}
+
+func TestConnectWithOptionsVerifyServerCertificate(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, "OK")
+	}))
+	defer server.Close()
+
+	host, port, err := net.SplitHostPort(strings.TrimPrefix(server.URL, "https://"))
+	require.NoError(t, err)
+
+	caPath := filepath.Join(t.TempDir(), "ca.pem")
+	caPEM := pem.EncodeToMemory(&pem.Block{
+		Type:  "CERTIFICATE",
+		Bytes: server.Certificate().Raw,
+	})
+	require.NoError(t, os.WriteFile(caPath, caPEM, 0600))
+
+	t.Run("rejects untrusted certificate when verify-cert is enabled", func(t *testing.T) {
+		client, err := New(&clients.Options{
+			VerifyServerCertificate: true,
+			Timeout:                 5,
+		})
+		require.NoError(t, err)
+
+		resp, err := client.ConnectWithOptions(host, host, port, clients.ConnectOptions{SNI: "example.com"})
+		require.Error(t, err)
+		require.Nil(t, resp)
+	})
+
+	t.Run("accepts certificate trusted by custom CA when verify-cert is enabled", func(t *testing.T) {
+		client, err := New(&clients.Options{
+			VerifyServerCertificate: true,
+			CACertificate:           caPath,
+			Timeout:                 5,
+		})
+		require.NoError(t, err)
+
+		resp, err := client.ConnectWithOptions(host, host, port, clients.ConnectOptions{SNI: "example.com"})
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		require.True(t, resp.ProbeStatus)
+	})
+
+	t.Run("rejects mismatched hostname when verify-cert is enabled", func(t *testing.T) {
+		client, err := New(&clients.Options{
+			VerifyServerCertificate: true,
+			CACertificate:           caPath,
+			Timeout:                 5,
+		})
+		require.NoError(t, err)
+
+		resp, err := client.ConnectWithOptions(host, host, port, clients.ConnectOptions{SNI: "wrong.invalid"})
+		require.Error(t, err)
+		require.Nil(t, resp)
+	})
+
+	t.Run("allows untrusted certificate when verify-cert is disabled", func(t *testing.T) {
+		client, err := New(&clients.Options{
+			VerifyServerCertificate: false,
+			Timeout:                 5,
+		})
+		require.NoError(t, err)
+
+		resp, err := client.ConnectWithOptions(host, host, port, clients.ConnectOptions{SNI: "example.com"})
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		require.True(t, resp.ProbeStatus)
 	})
 }
 
