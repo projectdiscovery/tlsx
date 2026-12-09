@@ -540,6 +540,7 @@ func (r *Runner) resolveFQDN(target string) ([]string, error) {
 
 // processInputItem processes a single input item
 func (r *Runner) processInputItem(input string, inputs chan taskInput) {
+	input = strings.TrimSpace(input)
 	// AS Input
 	if asn.IsASN(input) {
 		r.processInputASN(input, inputs)

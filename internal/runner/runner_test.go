@@ -526,3 +526,18 @@ func Test_InputPathAndSpaces_processInputItem(t *testing.T) {
 		require.ElementsMatch(t, expected, got, input)
 	}
 }
+
+func Test_InputPaddedCIDR_processInputItem(t *testing.T) {
+	runner := &Runner{options: &clients.Options{Ports: []string{"443"}}}
+	inputs := make(chan taskInput)
+	go func() {
+		defer close(inputs)
+		runner.processInputItem(" 10.0.0.0/30 ", inputs)
+	}()
+	var got []taskInput
+	for task := range inputs {
+		got = append(got, task)
+	}
+	expected := []taskInput{{host: "10.0.0.0", port: "443"}, {host: "10.0.0.1", port: "443"}, {host: "10.0.0.2", port: "443"}, {host: "10.0.0.3", port: "443"}}
+	require.ElementsMatch(t, expected, got)
+}
