@@ -21,6 +21,7 @@ import (
 type Client struct {
 	dialer  *fastdialer.Dialer
 	options *clients.Options
+	rootCAs *x509.CertPool
 }
 
 // New creates a new grabbing client using crypto/tls
@@ -31,6 +32,17 @@ func New(options *clients.Options) (*Client, error) {
 	c := &Client{
 		dialer:  options.Fastdialer,
 		options: options,
+	}
+	if options.CACertificate != "" {
+		caCert, err := os.ReadFile(options.CACertificate)
+		if err != nil {
+			return nil, errorutils.NewWithErr(err).WithTag(PkgTag).Msgf("could not read ca certificate") //nolint
+		}
+		rootCAs := x509.NewCertPool()
+		if !rootCAs.AppendCertsFromPEM(caCert) {
+			gologger.Error().Msgf("Could not append parsed ca-cert to config!")
+		}
+		c.rootCAs = rootCAs
 	}
 	return c, nil
 }
@@ -99,7 +111,12 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 		ServerName:          opensslOpts.ServerName,
 		ClientCertRequired:  &resp.ClientCertRequired,
 	}
-	certs := getCertChain(ctx, opensslOpts)
+	var certs []*x509.Certificate
+	if opensslOpts.CertChain {
+		certs = deduplicateCertificates(resp.AllCerts)
+	} else {
+		certs = getCertChain(ctx, opensslOpts)
+	}
 	response.Untrusted = clients.IsUntrustedCA(certs)
 
 	// Note: openssl s_client does not return server certificate if certificate chain is requested
@@ -232,20 +249,29 @@ func getCertChain(ctx context.Context, opts *Options) []*x509.Certificate {
 	return certs
 }
 
+func deduplicateCertificates(certs []*x509.Certificate) []*x509.Certificate {
+	unique := make([]*x509.Certificate, 0, len(certs))
+	for _, cert := range certs {
+		if cert == nil {
+			continue
+		}
+		duplicate := false
+		for _, seen := range unique {
+			if seen.Equal(cert) {
+				duplicate = true
+				break
+			}
+		}
+		if !duplicate {
+			unique = append(unique, cert)
+		}
+	}
+	return unique
+}
+
 func (c *Client) verifyServerCertificate(leaf *x509.Certificate, chain []*x509.Certificate, serverName, hostname, ip string) error {
 	if leaf == nil {
 		return errorutils.NewWithTag(PkgTag, "server certificate verification failed: missing leaf certificate") //nolint
-	}
-	var roots *x509.CertPool
-	if c.options.CACertificate != "" {
-		caCert, err := os.ReadFile(c.options.CACertificate)
-		if err != nil {
-			return errorutils.NewWithErr(err).WithTag(PkgTag).Msgf("could not read ca certificate") //nolint
-		}
-		roots = x509.NewCertPool()
-		if !roots.AppendCertsFromPEM(caCert) {
-			gologger.Error().Msgf("Could not append parsed ca-cert to config!")
-		}
 	}
 	intermediates := x509.NewCertPool()
 	for _, cert := range chain {
@@ -262,7 +288,7 @@ func (c *Client) verifyServerCertificate(leaf *x509.Certificate, chain []*x509.C
 		}
 	}
 	if _, err := leaf.Verify(x509.VerifyOptions{
-		Roots:         roots,
+		Roots:         c.rootCAs,
 		Intermediates: intermediates,
 		DNSName:       dnsName,
 	}); err != nil {

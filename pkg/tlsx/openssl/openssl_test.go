@@ -317,6 +317,16 @@ func TestConnectWithOptionsVerifyServerCertificate(t *testing.T) {
 		require.NotNil(t, resp)
 		require.True(t, resp.ProbeStatus)
 	})
+
+	t.Run("fails fast when custom CA file cannot be read", func(t *testing.T) {
+		client, err := New(&clients.Options{
+			VerifyServerCertificate: true,
+			CACertificate:           filepath.Join(t.TempDir(), "missing-ca.pem"),
+			Timeout:                 5,
+		})
+		require.Error(t, err)
+		require.Nil(t, client)
+	})
 }
 
 // getCertChain opens a second connection, so verification must not depend on it.
@@ -382,13 +392,15 @@ func TestVerifyServerCertificateUsesChainFromSameHandshake(t *testing.T) {
 
 	host, port, err := net.SplitHostPort(listener.Addr().String())
 	require.NoError(t, err)
-	client, err := New(&clients.Options{VerifyServerCertificate: true, CACertificate: caPath, Timeout: 5})
+	client, err := New(&clients.Options{VerifyServerCertificate: true, TLSChain: true, CACertificate: caPath, Timeout: 5})
 	require.NoError(t, err)
 
 	resp, err := client.ConnectWithOptions(host, host, port, clients.ConnectOptions{SNI: "example.com"})
 	require.NoError(t, err)
 	require.NotNil(t, resp)
 	require.Equal(t, "example.com", resp.SubjectAN[0])
+	require.Len(t, resp.Chain, 2)
+	require.Equal(t, int32(1), handshakes.Load())
 }
 
 func TestMain(m *testing.M) {
