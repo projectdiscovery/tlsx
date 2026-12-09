@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/x509"
 	"net"
+	"os"
 	"time"
 
 	"github.com/projectdiscovery/fastdialer/fastdialer"
@@ -20,6 +21,7 @@ import (
 type Client struct {
 	dialer  *fastdialer.Dialer
 	options *clients.Options
+	rootCAs *x509.CertPool
 }
 
 // New creates a new grabbing client using crypto/tls
@@ -30,6 +32,17 @@ func New(options *clients.Options) (*Client, error) {
 	c := &Client{
 		dialer:  options.Fastdialer,
 		options: options,
+	}
+	if options.CACertificate != "" {
+		caCert, err := os.ReadFile(options.CACertificate)
+		if err != nil {
+			return nil, errorutils.NewWithErr(err).WithTag(PkgTag).Msgf("could not read ca certificate") //nolint
+		}
+		rootCAs := x509.NewCertPool()
+		if !rootCAs.AppendCertsFromPEM(caCert) {
+			gologger.Error().Msgf("Could not append parsed ca-cert to config!")
+		}
+		c.rootCAs = rootCAs
 	}
 	return c, nil
 }
@@ -71,10 +84,17 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 	if err != nil {
 		return nil, err
 	}
+	// verification needs the leaf and its intermediates from the same handshake
+	opensslOpts.CertChain = c.options.VerifyServerCertificate
 	// Here _ contains handshake errors and other errors returned by openssl
 	resp, errx := getResponse(ctx, opensslOpts)
 	if errx != nil {
 		return nil, errx.Msgf("failed to response from openssl").WithTag(PkgTag) //nolint
+	}
+	if c.options.VerifyServerCertificate {
+		if err := c.verifyServerCertificate(resp.AllCerts[0], resp.AllCerts[1:], opensslOpts.ServerName, hostname, ip); err != nil {
+			return nil, err
+		}
 	}
 
 	now := time.Now()
@@ -91,7 +111,12 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 		ServerName:          opensslOpts.ServerName,
 		ClientCertRequired:  &resp.ClientCertRequired,
 	}
-	certs := getCertChain(ctx, opensslOpts)
+	var certs []*x509.Certificate
+	if opensslOpts.CertChain {
+		certs = deduplicateCertificates(resp.AllCerts)
+	} else {
+		certs = getCertChain(ctx, opensslOpts)
+	}
 	response.Untrusted = clients.IsUntrustedCA(certs)
 
 	// Note: openssl s_client does not return server certificate if certificate chain is requested
@@ -222,4 +247,52 @@ func getCertChain(ctx context.Context, opts *Options) []*x509.Certificate {
 		return responses
 	}
 	return certs
+}
+
+func deduplicateCertificates(certs []*x509.Certificate) []*x509.Certificate {
+	unique := make([]*x509.Certificate, 0, len(certs))
+	for _, cert := range certs {
+		if cert == nil {
+			continue
+		}
+		duplicate := false
+		for _, seen := range unique {
+			if seen.Equal(cert) {
+				duplicate = true
+				break
+			}
+		}
+		if !duplicate {
+			unique = append(unique, cert)
+		}
+	}
+	return unique
+}
+
+func (c *Client) verifyServerCertificate(leaf *x509.Certificate, chain []*x509.Certificate, serverName, hostname, ip string) error {
+	if leaf == nil {
+		return errorutils.NewWithTag(PkgTag, "server certificate verification failed: missing leaf certificate") //nolint
+	}
+	intermediates := x509.NewCertPool()
+	for _, cert := range chain {
+		if cert != nil && !cert.Equal(leaf) {
+			intermediates.AddCert(cert)
+		}
+	}
+	dnsName := serverName
+	if dnsName == "" {
+		if hostname != "" {
+			dnsName = hostname
+		} else {
+			dnsName = ip
+		}
+	}
+	if _, err := leaf.Verify(x509.VerifyOptions{
+		Roots:         c.rootCAs,
+		Intermediates: intermediates,
+		DNSName:       dnsName,
+	}); err != nil {
+		return errorutils.NewWithErr(err).WithTag(PkgTag).Msgf("server certificate verification failed") //nolint
+	}
+	return nil
 }
