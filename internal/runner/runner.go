@@ -510,6 +510,7 @@ func (r *Runner) resolveFQDN(target string) ([]string, error) {
 
 // processInputItem processes a single input item
 func (r *Runner) processInputItem(input string, inputs chan taskInput) {
+	input = strings.TrimSpace(input)
 	// AS Input
 	if asn.IsASN(input) {
 		r.processInputASN(input, inputs)
@@ -526,6 +527,10 @@ func (r *Runner) processInputItem(input string, inputs chan taskInput) {
 	}
 	// Normal input
 	host, customPort := r.getHostPortFromInput(input)
+	if host == "" {
+		gologger.Warning().Msgf("Skipping input %q: could not extract a host", input)
+		return
+	}
 	if customPort == "" {
 		for _, port := range r.options.Ports {
 			r.processInputItemWithSni(taskInput{host: host, port: port}, inputs)
@@ -552,12 +557,15 @@ func (r *Runner) processInputItemWithSni(task taskInput, inputs chan taskInput) 
 func (r *Runner) getHostPortFromInput(input string) (string, string) {
 	host := input
 
-	if strings.Contains(input, "://") {
-		if parsed, err := url.Parse(input); err != nil {
+	if strings.Contains(host, "://") {
+		if parsed, err := url.Parse(host); err != nil {
 			return "", ""
 		} else {
 			host = parsed.Host
 		}
+	} else if i := strings.IndexAny(host, "/?#"); i >= 0 {
+		// bare host with path, query or fragment
+		host = host[:i]
 	}
 	if strings.Contains(host, ":") {
 		if host, port, err := net.SplitHostPort(host); err == nil {

@@ -195,7 +195,6 @@ func Test_SelfSignedCert_processInputItem(t *testing.T) {
 	require.ElementsMatch(t, expected, got, "could not get correct taskInputs")
 }
 
-
 func Test_CTLogsModeValidation(t *testing.T) {
 	// Test that CT logs mode and input mode cannot be used together
 	// This validation is now done in the main package, so this test should be removed
@@ -501,6 +500,41 @@ func Test_InputIPv6_processInputItem(t *testing.T) {
 				got = append(got, task)
 			}
 			require.ElementsMatch(t, []taskInput{tt.expected}, got, "could not get correct taskInputs")
+		})
+	}
+}
+
+func Test_InputHostWithPathOrPadding_processInputItem(t *testing.T) {
+	options := &clients.Options{
+		Ports: []string{"443"},
+	}
+	runner := &Runner{options: options}
+
+	tests := []struct {
+		input    string
+		expected []taskInput
+	}{
+		{input: "example.com/", expected: []taskInput{{host: "example.com", port: "443"}}},
+		{input: "example.com/login", expected: []taskInput{{host: "example.com", port: "443"}}},
+		{input: "example.com:8443/login?a=b#c", expected: []taskInput{{host: "example.com", port: "8443"}}},
+		{input: "example.com?a=b", expected: []taskInput{{host: "example.com", port: "443"}}},
+		{input: " example.com ", expected: []taskInput{{host: "example.com", port: "443"}}},
+		{input: " 10.0.0.0/30 ", expected: []taskInput{{host: "10.0.0.0", port: "443"}, {host: "10.0.0.1", port: "443"}, {host: "10.0.0.2", port: "443"}, {host: "10.0.0.3", port: "443"}}},
+		{input: "http://", expected: nil},
+		{input: "http://[bad", expected: nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			inputs := make(chan taskInput)
+			go func() {
+				runner.processInputItem(tt.input, inputs)
+				defer close(inputs)
+			}()
+			var got []taskInput
+			for task := range inputs {
+				got = append(got, task)
+			}
+			require.ElementsMatch(t, tt.expected, got, "could not get correct taskInputs")
 		})
 	}
 }
