@@ -212,6 +212,15 @@ func TestClientCertRequired(t *testing.T) {
 	}
 }
 
+func TestNewRejectsProxy(t *testing.T) {
+	if !IsAvailable() {
+		t.Skip("openssl binary not available")
+	}
+	client, err := New(&clients.Options{Proxy: "socks5://127.0.0.1:1080"})
+	require.Nil(t, client)
+	require.ErrorIs(t, err, ErrProxyNotSupported)
+}
+
 func TestGetOpenSSLOptsCiphers(t *testing.T) {
 	if len(AllCiphersNames) < 2 {
 		t.Skip("need at least 2 openssl ciphers")
