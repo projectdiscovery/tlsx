@@ -8,7 +8,7 @@ require (
 	github.com/hdm/jarm-go v0.0.8
 	github.com/json-iterator/go v1.1.12
 	github.com/logrusorgru/aurora v2.0.3+incompatible
-	github.com/miekg/dns v1.1.73
+	github.com/miekg/dns v1.1.74
 	github.com/projectdiscovery/dnsx v1.3.1
 	github.com/projectdiscovery/fastdialer v0.6.5
 	github.com/projectdiscovery/goflags v0.2.3
