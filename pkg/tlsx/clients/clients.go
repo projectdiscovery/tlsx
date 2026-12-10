@@ -538,18 +538,20 @@ func hostAsIP(host string) net.IP {
 
 // matchWildCardToken matches the wildcardName token and host token
 func matchWildCardToken(name, host string) bool {
-	if strings.Contains(name, "*") {
-		nameSubTokens := strings.Split(name, "*")
-		if strings.HasPrefix(name, "*") {
-			return strings.HasSuffix(host, nameSubTokens[1])
-		} else if strings.HasSuffix(name, "*") {
-			return strings.HasPrefix(host, nameSubTokens[0])
-		} else {
-			return strings.HasPrefix(host, nameSubTokens[0]) &&
-				strings.HasSuffix(host, nameSubTokens[1])
-		}
+	if !strings.Contains(name, "*") {
+		return strings.EqualFold(name, host)
 	}
-	return strings.EqualFold(name, host)
+	name, host = strings.ToLower(name), strings.ToLower(host)
+	nameSubTokens := strings.Split(name, "*")
+	if strings.HasPrefix(name, "*") {
+		return strings.HasSuffix(host, nameSubTokens[1])
+	} else if strings.HasSuffix(name, "*") {
+		return strings.HasPrefix(host, nameSubTokens[0])
+	}
+	// the prefix and the suffix must both fit, without sharing characters
+	return len(host) >= len(nameSubTokens[0])+len(nameSubTokens[1]) &&
+		strings.HasPrefix(host, nameSubTokens[0]) &&
+		strings.HasSuffix(host, nameSubTokens[1])
 }
 
 // IsWildCardCert returns true if the certificate is a wildcard certificate

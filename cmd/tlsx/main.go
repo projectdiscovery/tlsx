@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/projectdiscovery/goflags"
@@ -204,8 +205,11 @@ func readFlags(args ...string) error {
 		}
 	}
 
-	// Validated after the config file is merged so that -min-version and
-	// -max-version coming from -config are checked as well.
+	// Validated after the config file is merged so that -hash, -min-version,
+	// and -max-version coming from -config are checked as well.
+	if err := validateHashFlag(options.Hash); err != nil {
+		return err
+	}
 	if err := validateTLSVersionFlag(options.MinVersion, options.MaxVersion); err != nil {
 		return err
 	}
@@ -250,6 +254,25 @@ func validateTLSVersionFlag(minVersion, maxVersion string) error {
 	}
 	if minIndex >= 0 && maxIndex >= 0 && minIndex > maxIndex {
 		return errkit.Newf("min-version %q is newer than max-version %q", minVersion, maxVersion)
+	}
+	return nil
+}
+
+// supportedHashAlgorithms lists the certificate hashes that -hash can print.
+var supportedHashAlgorithms = []string{"md5", "sha1", "sha256"}
+
+// validateHashFlag rejects -hash values that the text writer cannot resolve.
+// An unknown algorithm used to be skipped while still emitting its brackets, so
+// "-hash foo" printed an empty "[]" next to the host, which reads like a missing
+// fingerprint rather than a typo.
+func validateHashFlag(hashOption string) error {
+	if hashOption == "" {
+		return nil
+	}
+	for _, algorithm := range strings.Split(hashOption, ",") {
+		if !slices.Contains(supportedHashAlgorithms, algorithm) {
+			return errkit.Newf("hash: unsupported algorithm %q (supported: %s)", algorithm, strings.Join(supportedHashAlgorithms, ","))
+		}
 	}
 	return nil
 }

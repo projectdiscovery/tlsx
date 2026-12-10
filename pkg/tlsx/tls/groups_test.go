@@ -15,6 +15,11 @@ func TestToTLSGroups(t *testing.T) {
 	require.Equal(t, []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256, tls.CurveP384, tls.CurveP521}, groups)
 	require.Equal(t, []string{"X25519MLKEM768", "X25519", "CurveP256", "CurveP384", "CurveP521"}, names)
 
+	groups, names, err = toTLSGroups([]string{"secp256r1mlkem768", "SECP384R1MLKEM1024"})
+	require.NoError(t, err)
+	require.Equal(t, []tls.CurveID{tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024}, groups)
+	require.Equal(t, []string{"SecP256r1MLKEM768", "SecP384r1MLKEM1024"}, names)
+
 	for _, invalid := range [][]string{
 		{"X448"},
 		{""},
