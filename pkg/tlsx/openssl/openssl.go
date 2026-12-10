@@ -196,11 +196,15 @@ func (c *Client) getOpenSSLopts(hostname, ip, port string, options clients.Conne
 		return nil, errorutils.NewWithTag("openssl", "tlsversion `%v` not supported in openssl", options.VersionTLS) //nolint
 	}
 	if options.EnumMode != clients.Cipher {
-		ciphers, err := toOpenSSLCiphers(options.Ciphers...)
+		ciphers := options.Ciphers
+		if len(ciphers) == 0 {
+			ciphers = c.options.Ciphers
+		}
+		opensslCiphers, err := toOpenSSLCiphers(ciphers...)
 		if err != nil {
 			return nil, errorutils.NewWithErr(err).WithTag("openssl") //nolint
 		}
-		opensslOptions.Cipher = ciphers
+		opensslOptions.Cipher = opensslCiphers
 		if opensslOptions.ServerName == "" {
 			// If there are multiple VHOST openssl returns errors unless hostname is specified (ex: projectdiscovery.io)
 			opensslOptions.ServerName = hostname
