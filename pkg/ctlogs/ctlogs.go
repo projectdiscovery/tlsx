@@ -65,13 +65,25 @@ func New(optFns ...ServiceOption) (*CTLogsService, error) {
 	return svc, nil
 }
 
+var logListURL = "https://www.gstatic.com/ct/log_list/v3/log_list.json"
+
 // initializeSources fetches and initializes CT log sources from the official Google log list
 func (service *CTLogsService) initializeSources() error {
 	gologger.Info().Msg("Fetching CT log list from Google...")
 
-	resp, err := http.Get("https://www.gstatic.com/ct/log_list/v3/log_list.json")
+	listCtx, listCancel := context.WithTimeout(service.ctx, 30*time.Second)
+	defer listCancel()
+	req, err := http.NewRequestWithContext(listCtx, http.MethodGet, logListURL, nil)
+	if err != nil {
+		return fmt.Errorf("failed to build CT log list request: %w", err)
+	}
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("failed to fetch CT log list: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		_ = resp.Body.Close()
+		return fmt.Errorf("failed to fetch CT log list: unexpected status %d", resp.StatusCode)
 	}
 	defer func() {
 		if err := resp.Body.Close(); err != nil {
@@ -128,7 +140,11 @@ func (service *CTLogsService) initializeSources() error {
 		gologger.Warning().Msg("Initialization timeout reached, continuing with available logs")
 	}
 
-	gologger.Info().Msgf("Initialized %d CT log sources", logCount)
+	// Late goroutines must not append after this point: they check ctx under mu.
+	mu.Lock()
+	count := logCount
+	mu.Unlock()
+	gologger.Info().Msgf("Initialized %d CT log sources", count)
 	return nil
 }
 
@@ -145,9 +161,12 @@ func (service *CTLogsService) processLogSource(ctx context.Context, logInfo CTLo
 	}
 
 	mu.Lock()
+	defer mu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
 	service.sources = append(service.sources, source)
 	*logCount++
-	mu.Unlock()
 }
 
 // initLogSource sets up a CTLogSource for the given logInfo respecting the

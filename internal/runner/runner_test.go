@@ -541,3 +541,60 @@ func Test_InputPaddedCIDR_processInputItem(t *testing.T) {
 	expected := []taskInput{{host: "10.0.0.0", port: "443"}, {host: "10.0.0.1", port: "443"}, {host: "10.0.0.2", port: "443"}, {host: "10.0.0.3", port: "443"}}
 	require.ElementsMatch(t, expected, got)
 }
+
+func TestValidateOptionsRejectsInvalidPorts(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		ports   []string
+		wantErr bool
+	}{
+		{"default", nil, false},
+		{"single", []string{"443"}, false},
+		{"multiple", []string{"443", "8443", "1", "65535"}, false},
+		{"zero", []string{"0"}, true},
+		{"too large", []string{"65536"}, true},
+		{"not a number", []string{"abc"}, true},
+		{"range not supported", []string{"443-8443"}, true},
+		{"empty entry", []string{""}, true},
+		{"negative", []string{"-1"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			options := &clients.Options{Inputs: []string{"example.com"}, Ports: tc.ports}
+			runner := &Runner{options: options}
+			runner.hasStdinSet = true
+			runner.hasStdin = false
+			err := runner.validateOptions()
+			if tc.wantErr && err == nil {
+				t.Fatalf("expected an error for ports %v", tc.ports)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("unexpected error for ports %v: %v", tc.ports, err)
+			}
+		})
+	}
+}
+
+func TestValidateOptionsRejectsInvalidIPVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		v       []string
+		wantErr bool
+	}{
+		{"default", nil, false},
+		{"4", []string{"4"}, false},
+		{"both", []string{"4", "6"}, false},
+		{"bogus", []string{"5"}, true},
+		{"word", []string{"ipv4"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			options := &clients.Options{Inputs: []string{"example.com"}}
+			options.IPVersion = tc.v
+			runner := &Runner{options: options}
+			runner.hasStdinSet = true
+			err := runner.validateOptions()
+			if tc.wantErr != (err != nil) {
+				t.Fatalf("ip versions %v: err=%v wantErr=%v", tc.v, err, tc.wantErr)
+			}
+		})
+	}
+}

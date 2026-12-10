@@ -205,9 +205,12 @@ func readFlags(args ...string) error {
 		}
 	}
 
-	// Validated after the config file is merged so that -hash values coming
-	// from -config are checked as well.
+	// Validated after the config file is merged so that -hash, -min-version,
+	// and -max-version coming from -config are checked as well.
 	if err := validateHashFlag(options.Hash); err != nil {
+		return err
+	}
+	if err := validateTLSVersionFlag(options.MinVersion, options.MaxVersion); err != nil {
 		return err
 	}
 	return nil
@@ -219,6 +222,40 @@ func init() {
 	if os.Getenv("DEBUG") != "" {
 		errkit.EnableTrace = true
 	}
+}
+
+// supportedTLSVersions lists the values -min-version and -max-version accept,
+// ordered from oldest to newest so a min/max pair can be compared.
+var supportedTLSVersions = []string{"ssl30", "tls10", "tls11", "tls12", "tls13"}
+
+// validateTLSVersionFlag rejects unknown -min-version/-max-version values and a
+// minimum above the maximum. Unknown values used to fail per host deep in the
+// connect path, where the error was swallowed as a failed probe, so a typo made
+// the whole scan silently return nothing.
+func validateTLSVersionFlag(minVersion, maxVersion string) error {
+	indexOf := func(version string) int {
+		for i, supported := range supportedTLSVersions {
+			if supported == version {
+				return i
+			}
+		}
+		return -1
+	}
+	minIndex, maxIndex := -1, -1
+	if minVersion != "" {
+		if minIndex = indexOf(minVersion); minIndex < 0 {
+			return errkit.Newf("min-version: unsupported version %q (supported: %s)", minVersion, strings.Join(supportedTLSVersions, ","))
+		}
+	}
+	if maxVersion != "" {
+		if maxIndex = indexOf(maxVersion); maxIndex < 0 {
+			return errkit.Newf("max-version: unsupported version %q (supported: %s)", maxVersion, strings.Join(supportedTLSVersions, ","))
+		}
+	}
+	if minIndex >= 0 && maxIndex >= 0 && minIndex > maxIndex {
+		return errkit.Newf("min-version %q is newer than max-version %q", minVersion, maxVersion)
+	}
+	return nil
 }
 
 // supportedHashAlgorithms lists the certificate hashes that -hash can print.

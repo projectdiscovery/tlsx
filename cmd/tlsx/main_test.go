@@ -36,6 +36,36 @@ func TestValidateTLSGroupsFlag(t *testing.T) {
 	}
 }
 
+func TestValidateTLSVersionFlag(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		min     string
+		max     string
+		wantErr bool
+	}{
+		{"both empty", "", "", false},
+		{"valid min", "tls12", "", false},
+		{"valid max", "", "tls13", false},
+		{"valid pair", "tls10", "tls13", false},
+		{"equal pair", "tls12", "tls12", false},
+		{"ssl30 accepted", "ssl30", "tls11", false},
+		{"bogus min", "tls99", "", true},
+		{"bogus max", "", "tls2", true},
+		{"case sensitive", "TLS12", "", true},
+		{"min newer than max", "tls13", "tls12", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateTLSVersionFlag(tc.min, tc.max)
+			if tc.wantErr && err == nil {
+				t.Fatalf("expected an error for min=%q max=%q", tc.min, tc.max)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("unexpected error for min=%q max=%q: %v", tc.min, tc.max, err)
+			}
+		})
+	}
+}
+
 // TestValidateHashFlag ensures an unsupported -hash algorithm is rejected
 // instead of printing an empty "[]" block next to the host.
 func TestValidateHashFlag(t *testing.T) {

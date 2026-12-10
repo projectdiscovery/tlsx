@@ -2,6 +2,7 @@ package runner
 
 import (
 	"fmt"
+	"strconv"
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/gologger/levels"
@@ -19,6 +20,14 @@ var banner = fmt.Sprintf(`
 `, version)
 
 const version = "v1.6.0"
+
+// isValidPort reports whether port is a single TCP port number. A bad value
+// used to be dropped per host in the dial path, so "-p 443-" or "-p abc"
+// silently scanned nothing.
+func isValidPort(port string) bool {
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 1 && n <= 65535
+}
 
 // validateOptions validates the provided options for crawler
 func (r *Runner) validateOptions() error {
@@ -62,6 +71,16 @@ func (r *Runner) validateOptions() error {
 	if len(r.options.Ports) == 0 {
 		// Append port 443 for default ports
 		r.options.Ports = append(r.options.Ports, "443")
+	}
+	for _, v := range r.options.IPVersion {
+		if v != "4" && v != "6" {
+			return errkit.Newf("invalid ip-version %q (expected 4 or 6)", v)
+		}
+	}
+	for _, port := range r.options.Ports {
+		if !isValidPort(port) {
+			return errkit.Newf("invalid port %q (expected a number between 1 and 65535)", port)
+		}
 	}
 	if r.options.CertsOnly && (r.options.ScanMode != "ztls" && r.options.ScanMode != "auto") {
 		return errkit.New("scan-mode must be ztls or auto with certs-only option")
