@@ -21,6 +21,7 @@ require (
 	github.com/tylertreat/BoomFilters v0.0.0-20250630160909-db6545748bc4
 	github.com/zmap/zcrypto v0.0.0-20261025225231-4cf7949d2321
 	go.uber.org/multierr v1.11.0
+	golang.org/x/crypto v0.58.0
 	golang.org/x/exp v0.0.0-20260112195511-716be5621a96
 	golang.org/x/net v0.62.0
 )

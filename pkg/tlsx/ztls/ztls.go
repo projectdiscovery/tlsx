@@ -16,6 +16,7 @@ import (
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/tlsx/pkg/output/stats"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/clients"
+	"github.com/projectdiscovery/tlsx/pkg/tlsx/supportedgroups"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/ztls/ja3"
 	"github.com/projectdiscovery/utils/conn/connpool"
 	errorutil "github.com/projectdiscovery/utils/errors" //nolint
@@ -153,7 +154,11 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 	var clientCertRequired bool
 
 	// new tls connection
-	tlsConn := tls.Client(conn, config)
+	observedConn := supportedgroups.NewRecordingConn(conn)
+	keyLog := &supportedgroups.KeyLogCapture{}
+	config = config.Clone()
+	config.KeyLogWriter = keyLog
+	tlsConn := tls.Client(observedConn, config)
 	err = c.tlsHandshakeWithTimeout(tlsConn, conn, ctx)
 	if err != nil {
 		if clients.IsClientCertRequiredError(err) {
@@ -166,6 +171,12 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 	defer func() {
 		_ = tlsConn.Close()
 	}()
+
+	recordedHandshake := observedConn.SnapshotAndClear()
+	serverHandshakeSecret := keyLog.TakeServerHandshakeSecret()
+	defer clear(recordedHandshake)
+	defer clear(serverHandshakeSecret)
+	var serverSupportedGroups []string
 
 	hl := tlsConn.GetHandshakeLog()
 	now := time.Now()
@@ -191,9 +202,17 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 			}
 		}
 		if hl.ServerHello != nil {
-			response.Version = versionToTLSVersionString[negotiatedVersion(hl.ServerHello)]
+			negotiatedTLSVersion := negotiatedVersion(hl.ServerHello)
+			response.Version = versionToTLSVersionString[negotiatedTLSVersion]
 			response.Cipher = hl.ServerHello.CipherSuite.String()
+			if negotiatedTLSVersion == tls.VersionTLS13 {
+				groups, advertised := supportedgroups.FromTLS13Records(recordedHandshake, serverHandshakeSecret, uint16(hl.ServerHello.CipherSuite))
+				if advertised {
+					serverSupportedGroups = groups
+				}
+			}
 		}
+		response.SupportedGroups = serverSupportedGroups
 		if c.options.Ja3 {
 			response.Ja3Hash = ja3.GetJa3Hash(hl.ClientHello)
 		}
@@ -408,7 +427,7 @@ func (c *Client) tlsHandshakeWithTimeout(tlsConn *tls.Conn, rawConn net.Conn, ct
 		// Closing the raw connection is safer as TLS layers might hold internal locks.
 		_ = rawConn.Close()
 		// Synchronously drain the channel to ensure the goroutine exits before returning.
-		<-errChan //nolint:errcheck
+		<-errChan                                                                                 //nolint:errcheck
 		return errorutil.NewWithTag("ztls", "timeout while attempting handshake").Wrap(ctx.Err()) //nolint
 	case err := <-errChan:
 		return err

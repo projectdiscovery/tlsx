@@ -29,6 +29,47 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestTLS13ProtocolMapping(t *testing.T) {
+	protocol, err := getProtocol("tls13")
+	require.NoError(t, err)
+	require.Equal(t, TLSv1_3, protocol)
+	require.Equal(t, "tls1_3", protocol.String())
+	require.Contains(t, SupportedTLSVersions, "tls13")
+	require.Equal(t, "tls13", (&Session{Protocol: "TLSv1.3"}).getTLSVersion())
+
+	args, err := (&Options{Address: "example.test:443", Protocol: protocol, Trace: true}).Args()
+	require.NoError(t, err)
+	require.Contains(t, args, "-tls1_3")
+	require.Contains(t, args, "-trace")
+}
+
+func TestReadModernOpenSSLSessionData(t *testing.T) {
+	tests := []struct {
+		name   string
+		data   string
+		cipher string
+	}{
+		{
+			name:   "session summary",
+			data:   "CONNECTED(00000003)\nNew, TLSv1.3, Cipher is TLS_AES_256_GCM_SHA384\nProtocol: TLSv1.3\n",
+			cipher: "TLS_AES_256_GCM_SHA384",
+		},
+		{
+			name:   "brief summary",
+			data:   "CONNECTED(00000003)\nProtocol version: TLSv1.3\nCiphersuite: TLS_AES_128_GCM_SHA256\n",
+			cipher: "TLS_AES_128_GCM_SHA256",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			response, err := readSessionData(test.data)
+			require.NoError(t, err)
+			require.Equal(t, "tls13", response.getTLSVersion())
+			require.Equal(t, test.cipher, response.Cipher)
+		})
+	}
+}
+
 func TestCertificatesWithoutLeaf(t *testing.T) {
 	leaf := &x509.Certificate{Raw: []byte("leaf")}
 	intermediate := &x509.Certificate{Raw: []byte("intermediate")}
@@ -123,7 +164,7 @@ func TestCertChain(t *testing.T) {
 }
 
 func TestSessionData(t *testing.T) {
-	versions := []string{"tls10", "tls11", "tls12"}
+	versions := []string{"tls10", "tls11", "tls12", "tls13"}
 	for _, v := range versions {
 		prot, err := getProtocol(v)
 		require.Nil(t, err)

@@ -18,6 +18,7 @@ import (
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/tlsx/pkg/output/stats"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/clients"
+	"github.com/projectdiscovery/tlsx/pkg/tlsx/supportedgroups"
 	"github.com/projectdiscovery/utils/conn/connpool"
 	errorutil "github.com/projectdiscovery/utils/errors" //nolint
 	iputil "github.com/projectdiscovery/utils/ip"
@@ -134,7 +135,11 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 	}
 
 	var clientCertRequired bool
-	conn := tls.Client(rawConn, config)
+	observedConn := supportedgroups.NewRecordingConn(rawConn)
+	keyLog := &supportedgroups.KeyLogCapture{}
+	config = config.Clone()
+	config.KeyLogWriter = keyLog
+	conn := tls.Client(observedConn, config)
 
 	// Some TLS servers accept the TCP connection but never
 	// respond to the ClientHello. Without an explicit timeout
@@ -150,7 +155,7 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 		// Closing the raw connection is safer as TLS layers might hold internal locks.
 		_ = rawConn.Close()
 		// Synchronously drain the channel to ensure the goroutine exits before returning.
-		<-errChan //nolint:errcheck
+		<-errChan                                                                                      //nolint:errcheck
 		return nil, errorutil.NewWithTag("ctls", "timeout while attempting handshake").Wrap(ctx.Err()) //nolint
 	case err = <-errChan:
 		if err != nil {
@@ -168,6 +173,17 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 	}()
 
 	connectionState := conn.ConnectionState()
+	var connectionStateSupportedGroups []string
+	recordedHandshake := observedConn.SnapshotAndClear()
+	serverHandshakeSecret := keyLog.TakeServerHandshakeSecret()
+	if connectionState.Version == tls.VersionTLS13 {
+		groups, advertised := supportedgroups.FromTLS13Records(recordedHandshake, serverHandshakeSecret, connectionState.CipherSuite)
+		if advertised {
+			connectionStateSupportedGroups = groups
+		}
+	}
+	clear(recordedHandshake)
+	clear(serverHandshakeSecret)
 	if len(connectionState.PeerCertificates) == 0 {
 		return nil, errorutil.New("no certificates returned by server") //nolint
 	}
@@ -202,6 +218,7 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 		Version:             tlsVersion,
 		Cipher:              tlsCipher,
 		KeyExchange:         keyExchange,
+		SupportedGroups:     connectionStateSupportedGroups,
 		ConfiguredGroups:    slices.Clone(c.configuredGroups),
 		TLSConnection:       "ctls",
 		CertificateResponse: clients.Convertx509toResponse(c.options, hostname, leafCertificate, c.options.Cert),

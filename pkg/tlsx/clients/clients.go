@@ -218,6 +218,8 @@ type Response struct {
 	// can audit post-quantum readiness and classical-curve usage.
 	// Populated from Go 1.25+ which sets CurveID after the handshake.
 	KeyExchange string `json:"key_exchange,omitempty"`
+	// SupportedGroups is the supported_groups extension advertised by a TLS 1.3 server, when present.
+	SupportedGroups []string `json:"supported_groups,omitempty"`
 	// ConfiguredGroups is the list of key exchange groups the client was
 	// restricted to with the tls-groups option.
 	ConfiguredGroups []string `json:"configured_groups,omitempty"`

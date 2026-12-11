@@ -109,6 +109,7 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 		ProbeStatus:         true,
 		Port:                port,
 		Version:             resp.Session.getTLSVersion(),
+		SupportedGroups:     resp.SupportedGroups,
 		CertificateResponse: clients.Convertx509toResponse(c.options, hostname, resp.AllCerts[0], c.options.Cert),
 		Cipher:              resp.Session.Cipher,
 		TLSConnection:       "openssl",
@@ -203,6 +204,7 @@ func (c *Client) getOpenSSLopts(hostname, ip, port string, options clients.Conne
 	// Note: CLI options are omitted if given value is empty
 	opensslOptions := &Options{
 		ServerName: options.SNI,
+		Trace:      protocol == TLSv1_3 && !IsLibreSSL,
 		Protocol:   protocol,
 		CAFile:     c.options.CACertificate,
 	}
@@ -248,6 +250,7 @@ func getCertChain(ctx context.Context, opts *Options) []*x509.Certificate {
 	responses := []*x509.Certificate{}
 	chainOpts := *opts
 	chainOpts.CertChain = true
+	chainOpts.Trace = false
 	args, _ := chainOpts.Args()
 	result, er := execOpenSSL(ctx, args)
 	if er != nil {

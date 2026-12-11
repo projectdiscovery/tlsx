@@ -432,6 +432,8 @@ echo example.com | tlsx -json -silent | jq .
 
 The leaf certificate's `signature_algorithm` is included in JSON by default. The value names the algorithm that signed the certificate, such as `SHA256-RSA` or `ML-DSA-65`; it is distinct from the TLS `key_exchange`. Use `-tls-chain` (`-tc`) to include the server-presented certificate chain, with a `signature_algorithm` for each chain entry.
 
+For TLS 1.3, `supported_groups` is included when the server sends the optional `supported_groups` extension in EncryptedExtensions. It reports the groups advertised by the server in the order received; `key_exchange` remains the group negotiated for that connection. tlsx does not probe groups individually, and the field is omitted when the server does not send the extension.
+
 ### PDCP Dashboard Integration
 
 **tlsx** supports uploading scan results to the ProjectDiscovery Cloud Platform (PDCP) dashboard for visualization and analysis.
