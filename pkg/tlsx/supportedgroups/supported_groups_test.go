@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"math/big"
@@ -36,6 +37,28 @@ func TestFromTLS13Records(t *testing.T) {
 				t.Fatalf("expected %v, got %v", want, groups)
 			}
 		})
+	}
+}
+
+func TestFromTLS13RecordsKnownAnswer(t *testing.T) {
+	// This static TLS_AES_128_GCM_SHA256 record was generated independently
+	// using RFC 8446 HKDF-Expand-Label and AES-GCM, not the production helpers.
+	secret, err := hex.DecodeString("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := hex.DecodeString("17030300232d08e730ab3a6f97e635f8dbd5c44d824c74bf8f107c60cc33c4db7dd55e9b54574c12")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	groups, advertised := FromTLS13Records(record, secret, tls.TLS_AES_128_GCM_SHA256)
+	if !advertised {
+		t.Fatal("expected known-answer EncryptedExtensions record to decrypt")
+	}
+	want := []string{"X25519MLKEM768", "CurveP256", "0xFEED"}
+	if !reflect.DeepEqual(groups, want) {
+		t.Fatalf("expected %v, got %v", want, groups)
 	}
 }
 
