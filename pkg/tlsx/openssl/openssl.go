@@ -91,7 +91,7 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 	// Verification and chain output need the leaf and its intermediates from the same handshake.
 	opensslOpts.CertChain = c.options.VerifyServerCertificate || c.options.TLSChain
 	// Here _ contains handshake errors and other errors returned by openssl
-	resp, errx := getResponse(ctx, opensslOpts)
+	resp, errx := getResponse(ctx, opensslOpts, c.options.TLSChain && !c.options.VerifyServerCertificate)
 	if errx != nil {
 		return nil, errx.Msgf("failed to response from openssl").WithTag(PkgTag) //nolint
 	}
@@ -164,7 +164,7 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 			ctx, cancel := context.WithTimeout(context.TODO(), time.Duration(c.options.Timeout)*time.Second)
 			defer cancel()
 
-			if resp, errx := getResponse(ctx, opensslOpts); errx == nil && resp.Session.Cipher != "0000" {
+			if resp, errx := getResponse(ctx, opensslOpts, false); errx == nil && resp.Session.Cipher != "0000" {
 				// 0000 indicates handshake failure
 				enumeratedCiphers = append(enumeratedCiphers, resp.Session.Cipher)
 			}
