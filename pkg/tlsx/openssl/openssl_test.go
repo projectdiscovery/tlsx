@@ -392,6 +392,57 @@ func TestGetOpenSSLOptsCiphers(t *testing.T) {
 		require.Empty(t, opts.Cipher)
 	})
 
+	t.Run("TLS 1.3 filters legacy ciphers from configured list", func(t *testing.T) {
+		var tls13Cipher, legacyCipher string
+		for _, cipher := range AllCiphersNames {
+			if strings.HasPrefix(strings.ToUpper(cipher), "TLS_") && tls13Cipher == "" {
+				tls13Cipher = cipher
+			} else if !strings.HasPrefix(strings.ToUpper(cipher), "TLS_") && legacyCipher == "" {
+				legacyCipher = cipher
+			}
+		}
+		if tls13Cipher == "" || legacyCipher == "" {
+			t.Skip("need TLS 1.3 and legacy cipher suites supported by openssl")
+		}
+
+		client := &Client{options: &clients.Options{}}
+		opts, err := client.getOpenSSLopts("example.com", "", "443", clients.ConnectOptions{
+			VersionTLS: "tls13",
+			Ciphers:    []string{legacyCipher, tls13Cipher},
+		})
+		require.Nil(t, err)
+		require.Equal(t, []string{tls13Cipher}, opts.CipherSuites)
+		require.Empty(t, opts.Cipher)
+	})
+
+	t.Run("TLS 1.3 rejects configured list without TLS 1.3 suites", func(t *testing.T) {
+		var legacyCipher string
+		for _, cipher := range AllCiphersNames {
+			if !strings.HasPrefix(strings.ToUpper(cipher), "TLS_") {
+				legacyCipher = cipher
+				break
+			}
+		}
+		if legacyCipher == "" {
+			t.Skip("no legacy cipher suites supported by openssl")
+		}
+
+		client := &Client{options: &clients.Options{}}
+		_, err := client.getOpenSSLopts("example.com", "", "443", clients.ConnectOptions{
+			VersionTLS: "tls13",
+			Ciphers:    []string{legacyCipher},
+		})
+		require.NotNil(t, err)
+		require.Contains(t, err.Error(), "no TLS 1.3 cipher suites")
+	})
+
+	t.Run("TLS 1.3 leaves defaults unconstrained without configured ciphers", func(t *testing.T) {
+		client := &Client{options: &clients.Options{}}
+		opts, err := client.getOpenSSLopts("example.com", "", "443", clients.ConnectOptions{VersionTLS: "tls13"})
+		require.Nil(t, err)
+		require.Empty(t, opts.CipherSuites)
+	})
+
 	t.Run("invalid client options cipher returns error", func(t *testing.T) {
 		client := &Client{options: &clients.Options{Ciphers: []string{"NOT_A_VALID_CIPHER"}}}
 		_, err := client.getOpenSSLopts("example.com", "", "443", clients.ConnectOptions{})

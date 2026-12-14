@@ -249,6 +249,12 @@ func (c *Client) getOpenSSLopts(hostname, ip, port string, options clients.Conne
 			return nil, errorutils.NewWithErr(err).WithTag("openssl") //nolint
 		}
 		if protocol == TLSv1_3 {
+			if len(opensslCiphers) > 0 {
+				opensslCiphers = getTLS13CipherSuites(opensslCiphers)
+				if len(opensslCiphers) == 0 {
+					return nil, errorutils.NewWithTag("openssl", "no TLS 1.3 cipher suites found in configured ciphers") //nolint
+				}
+			}
 			opensslOptions.CipherSuites = opensslCiphers
 		} else {
 			opensslOptions.Cipher = opensslCiphers
