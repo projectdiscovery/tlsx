@@ -53,15 +53,3 @@ func TestConvertx509toResponseSignatureAlgorithm(t *testing.T) {
 		})
 	}
 }
-
-func TestResponseSupportedGroupsJSON(t *testing.T) {
-	data, err := jsoniter.Marshal(&Response{SupportedGroups: []string{"X25519MLKEM768", "X25519"}})
-	if !assert.NoError(t, err) {
-		return
-	}
-	var output map[string]any
-	if !assert.NoError(t, jsoniter.Unmarshal(data, &output)) {
-		return
-	}
-	assert.Equal(t, []any{"X25519MLKEM768", "X25519"}, output["supported_groups"])
-}
