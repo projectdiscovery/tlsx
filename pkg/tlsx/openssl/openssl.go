@@ -88,8 +88,8 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 	if err != nil {
 		return nil, err
 	}
-	// verification needs the leaf and its intermediates from the same handshake
-	opensslOpts.CertChain = c.options.VerifyServerCertificate
+	// Verification and chain output need the leaf and its intermediates from the same handshake.
+	opensslOpts.CertChain = c.options.VerifyServerCertificate || c.options.TLSChain
 	// Here _ contains handshake errors and other errors returned by openssl
 	resp, errx := getResponse(ctx, opensslOpts)
 	if errx != nil {

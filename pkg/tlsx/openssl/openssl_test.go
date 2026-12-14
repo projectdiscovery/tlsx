@@ -365,8 +365,8 @@ func TestConnectWithOptionsVerifyServerCertificate(t *testing.T) {
 	})
 }
 
-// getCertChain opens a second connection, so verification must not depend on it.
-func TestVerifyServerCertificateUsesChainFromSameHandshake(t *testing.T) {
+// TLS chain output must come from the same handshake as the reported leaf.
+func TestTLSChainUsesCertificatesFromSameHandshake(t *testing.T) {
 	newCert := func(tmpl, parent *x509.Certificate, parentKey *ecdsa.PrivateKey) (*x509.Certificate, *ecdsa.PrivateKey) {
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		require.NoError(t, err)
@@ -423,12 +423,9 @@ func TestVerifyServerCertificateUsesChainFromSameHandshake(t *testing.T) {
 		}
 	}()
 
-	caPath := filepath.Join(t.TempDir(), "ca.pem")
-	require.NoError(t, os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw}), 0600))
-
 	host, port, err := net.SplitHostPort(listener.Addr().String())
 	require.NoError(t, err)
-	client, err := New(&clients.Options{VerifyServerCertificate: true, TLSChain: true, CACertificate: caPath, Timeout: 5})
+	client, err := New(&clients.Options{TLSChain: true, Timeout: 5})
 	require.NoError(t, err)
 
 	resp, err := client.ConnectWithOptions(host, host, port, clients.ConnectOptions{SNI: "example.com"})
