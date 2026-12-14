@@ -122,7 +122,7 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 		certs = getCertChain(ctx, opensslOpts)
 	}
 	chainCerts := certificatesWithoutLeaf(certs, resp.AllCerts[0])
-	response.Untrusted = clients.IsUntrustedCA(chainCerts)
+	response.Untrusted = clients.IsUntrustedCA(certs)
 
 	if c.options.TLSChain {
 		responses := []*clients.CertificateResponse{}
