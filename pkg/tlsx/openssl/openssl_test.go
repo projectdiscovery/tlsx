@@ -435,7 +435,8 @@ func TestVerifyServerCertificateUsesChainFromSameHandshake(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, resp)
 	require.Equal(t, "example.com", resp.SubjectAN[0])
-	require.Len(t, resp.Chain, 2)
+	require.Len(t, resp.Chain, 1)
+	require.Equal(t, "intermediate", resp.Chain[0].SubjectCN)
 	require.Equal(t, int32(1), handshakes.Load())
 }
 
