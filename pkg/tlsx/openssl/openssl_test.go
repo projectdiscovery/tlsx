@@ -726,13 +726,15 @@ func TestTLS13TraceAllowsInvalidAuxiliaryCertificate(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	certTemplate := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: "example.com"},
-		DNSNames:     []string{"example.com"},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(time.Hour),
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "example.com"},
+		DNSNames:              []string{"example.com"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IsCA:                  true,
+		BasicConstraintsValid: true,
 	}
 	certDER, err := x509.CreateCertificate(rand.Reader, certTemplate, certTemplate, &key.PublicKey, key)
 	require.NoError(t, err)
@@ -765,15 +767,26 @@ func TestTLS13TraceAllowsInvalidAuxiliaryCertificate(t *testing.T) {
 
 	host, port, err := net.SplitHostPort(listener.Addr().String())
 	require.NoError(t, err)
-	client, err := New(&clients.Options{Timeout: 5})
-	require.NoError(t, err)
-	response, err := client.ConnectWithOptions(host, host, port, clients.ConnectOptions{
-		SNI:        "example.com",
-		VersionTLS: "tls13",
-	})
-	require.NoError(t, err)
-	require.NotNil(t, response)
-	require.Equal(t, "example.com", response.SubjectCN)
+	for _, test := range []struct {
+		name     string
+		tlsChain bool
+	}{
+		{name: "without chain output"},
+		{name: "with chain output", tlsChain: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client, err := New(&clients.Options{TLSChain: test.tlsChain, Timeout: 5})
+			require.NoError(t, err)
+			response, err := client.ConnectWithOptions(host, host, port, clients.ConnectOptions{
+				SNI:        "example.com",
+				VersionTLS: "tls13",
+			})
+			require.NoError(t, err)
+			require.NotNil(t, response)
+			require.Equal(t, "example.com", response.SubjectCN)
+			require.True(t, response.Untrusted)
+		})
+	}
 }
 
 func TestMain(m *testing.M) {

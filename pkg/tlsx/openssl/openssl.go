@@ -122,10 +122,10 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 		ClientCertRequired:  &resp.ClientCertRequired,
 	}
 	var certs []*x509.Certificate
-	if opensslOpts.CertChain {
+	if opensslOpts.CertChain || opensslOpts.Trace {
 		certs = deduplicateCertificates(resp.AllCerts)
 	} else {
-		certs = getCertChain(ctx, opensslOpts)
+		certs = getCertChain(ctx, opensslOpts, !c.options.VerifyServerCertificate)
 	}
 	chainCerts := certificatesWithoutLeaf(certs, resp.AllCerts[0])
 	response.Untrusted = clients.IsUntrustedCA(certs)
@@ -272,7 +272,7 @@ func (c *Client) getOpenSSLopts(hostname, ip, port string, options clients.Conne
 }
 
 // getCertChain returns the certificates presented by the server in leaf-first order.
-func getCertChain(ctx context.Context, opts *Options) []*x509.Certificate {
+func getCertChain(ctx context.Context, opts *Options, allowInvalidChainCerts bool) []*x509.Certificate {
 	responses := []*x509.Certificate{}
 	chainOpts := *opts
 	chainOpts.CertChain = true
@@ -282,7 +282,13 @@ func getCertChain(ctx context.Context, opts *Options) []*x509.Certificate {
 	if er != nil {
 		return responses
 	}
-	certs, err := parseCertificates(result.Stdout)
+	var certs []*x509.Certificate
+	var err error
+	if allowInvalidChainCerts {
+		certs, err = parseCertificatesWithInvalidChainCerts(result.Stdout)
+	} else {
+		certs, err = parseCertificates(result.Stdout)
+	}
 	if err != nil {
 		return responses
 	}
