@@ -91,7 +91,12 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 	// Verification and chain output need the leaf and its intermediates from the same handshake.
 	opensslOpts.CertChain = c.options.VerifyServerCertificate || c.options.TLSChain
 	// Here _ contains handshake errors and other errors returned by openssl
-	resp, errx := getResponse(ctx, opensslOpts, c.options.TLSChain && !c.options.VerifyServerCertificate)
+	allowInvalidChainCerts := shouldAllowInvalidChainCerts(
+		c.options.VerifyServerCertificate,
+		c.options.TLSChain,
+		opensslOpts.Trace,
+	)
+	resp, errx := getResponse(ctx, opensslOpts, allowInvalidChainCerts)
 	if errx != nil {
 		return nil, errx.Msgf("failed to response from openssl").WithTag(PkgTag) //nolint
 	}
@@ -133,6 +138,10 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 		response.Chain = responses
 	}
 	return response, nil
+}
+
+func shouldAllowInvalidChainCerts(verifyServerCertificate, tlsChain, trace bool) bool {
+	return !verifyServerCertificate && (tlsChain || trace)
 }
 
 func certificatesWithoutLeaf(certs []*x509.Certificate, leaf *x509.Certificate) []*x509.Certificate {

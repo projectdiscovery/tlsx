@@ -646,6 +646,85 @@ func TestParseCertificatesWithInvalidChainCert(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestShouldAllowInvalidChainCerts(t *testing.T) {
+	tests := []struct {
+		name                    string
+		verifyServerCertificate bool
+		tlsChain                bool
+		trace                   bool
+		want                    bool
+	}{
+		{name: "chain output without verification", tlsChain: true, want: true},
+		{name: "trace without chain output", trace: true, want: true},
+		{name: "verification remains strict", verifyServerCertificate: true, tlsChain: true, trace: true, want: false},
+		{name: "ordinary scan remains strict", want: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := shouldAllowInvalidChainCerts(test.verifyServerCertificate, test.tlsChain, test.trace)
+			require.Equal(t, test.want, got)
+		})
+	}
+}
+
+func TestTLS13TraceAllowsInvalidAuxiliaryCertificate(t *testing.T) {
+	if !traceSupported {
+		t.Skip("openssl trace support is unavailable")
+	}
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	certTemplate := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "example.com"},
+		DNSNames:     []string{"example.com"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	certDER, err := x509.CreateCertificate(rand.Reader, certTemplate, certTemplate, &key.PublicKey, key)
+	require.NoError(t, err)
+	leaf, err := x509.ParseCertificate(certDER)
+	require.NoError(t, err)
+
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		Certificates: []tls.Certificate{{
+			Certificate: [][]byte{certDER, []byte("invalid intermediate")},
+			PrivateKey:  key,
+			Leaf:        leaf,
+		}},
+		MinVersion: tls.VersionTLS13,
+		MaxVersion: tls.VersionTLS13,
+	})
+	require.NoError(t, err)
+	defer func() { _ = listener.Close() }()
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				_, _ = io.Copy(io.Discard, conn)
+			}()
+		}
+	}()
+
+	host, port, err := net.SplitHostPort(listener.Addr().String())
+	require.NoError(t, err)
+	client, err := New(&clients.Options{Timeout: 5})
+	require.NoError(t, err)
+	response, err := client.ConnectWithOptions(host, host, port, clients.ConnectOptions{
+		SNI:        "example.com",
+		VersionTLS: "tls13",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, response)
+	require.Equal(t, "example.com", response.SubjectCN)
+}
+
 func TestMain(m *testing.M) {
 	if !IsAvailable() {
 		log.Print(ErrNotAvailable)
