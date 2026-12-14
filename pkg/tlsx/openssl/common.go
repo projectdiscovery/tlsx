@@ -22,10 +22,11 @@ var (
 )
 
 var (
-	BinaryPath   = ""
-	OPENSSL_CONF = ""
-	IsLibreSSL   = false
-	PkgTag       = "" // Header or Tag value that will be reflected in all errors (include openssl(libressl) and version)
+	BinaryPath     = ""
+	OPENSSL_CONF   = ""
+	IsLibreSSL     = false
+	traceSupported = false
+	PkgTag         = "" // Header or Tag value that will be reflected in all errors (include openssl(libressl) and version)
 )
 
 // Certain distro provide openssl config with different min protocol version ex: Ubuntu 18,19,20 etc
@@ -62,6 +63,7 @@ func init() {
 
 // fetch openssl version
 func openSSLSetup() errorutils.Error { //nolint
+	traceSupported = false
 	result, err := execOpenSSL(context.TODO(), []string{"version"})
 	if err != nil {
 		return errorutils.NewWithErr(err).WithTag("openssl").Msgf("%s", result.Stderr) //nolint
@@ -70,9 +72,7 @@ func openSSLSetup() errorutils.Error { //nolint
 	if len(arr) < 2 {
 		return errorutils.NewWithTag("openssl", "failed to parse openssl version got %v", result.Stdout) //nolint
 	}
-	if arr[0] == "LibreSSL" {
-		IsLibreSSL = true
-	}
+	IsLibreSSL = arr[0] == "LibreSSL"
 	// else assume given is openssl
 	OpenSSLVersion := arr[1]
 	// This config is only valid for openssl and not "LibreSSL"
@@ -87,8 +87,24 @@ func openSSLSetup() errorutils.Error { //nolint
 	} else {
 		PkgTag = "LibreSSL" + OpenSSLVersion
 	}
+	if !IsLibreSSL {
+		help, _ := execOpenSSL(context.TODO(), []string{"s_client", "-help"})
+		if help != nil {
+			traceSupported = supportsOpenSSLTrace(help.Stdout + "\n" + help.Stderr)
+		}
+	}
 
 	return nil
+}
+
+func supportsOpenSSLTrace(helpOutput string) bool {
+	for _, line := range strings.Split(helpOutput, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) > 0 && fields[0] == "-trace" {
+			return true
+		}
+	}
+	return false
 }
 
 // check if openssl if available for use

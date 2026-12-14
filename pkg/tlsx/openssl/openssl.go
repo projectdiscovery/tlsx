@@ -154,12 +154,19 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 	if err != nil {
 		return nil, err.Msgf("failed to generate openssl options") //nolint
 	}
+	if opensslOpts.Protocol == TLSv1_3 {
+		toEnumerate = getTLS13CipherSuites(toEnumerate)
+	}
 	opensslOpts.SkipCertParse = true
 	gologger.Debug().Label(PkgTag).Msgf("Starting cipher enumeration with %v ciphers in %v", len(toEnumerate), options.VersionTLS)
 
 	for _, v := range toEnumerate {
 		func() {
-			opensslOpts.Cipher = []string{v}
+			if opensslOpts.Protocol == TLSv1_3 {
+				opensslOpts.CipherSuites = []string{v}
+			} else {
+				opensslOpts.Cipher = []string{v}
+			}
 			stats.IncrementOpensslTLSConnections()
 
 			ctx, cancel := context.WithTimeout(context.TODO(), time.Duration(c.options.Timeout)*time.Second)
@@ -204,7 +211,7 @@ func (c *Client) getOpenSSLopts(hostname, ip, port string, options clients.Conne
 	// Note: CLI options are omitted if given value is empty
 	opensslOptions := &Options{
 		ServerName: options.SNI,
-		Trace:      protocol == TLSv1_3 && !IsLibreSSL,
+		Trace:      protocol == TLSv1_3 && traceSupported,
 		Protocol:   protocol,
 		CAFile:     c.options.CACertificate,
 	}
@@ -232,7 +239,11 @@ func (c *Client) getOpenSSLopts(hostname, ip, port string, options clients.Conne
 		if err != nil {
 			return nil, errorutils.NewWithErr(err).WithTag("openssl") //nolint
 		}
-		opensslOptions.Cipher = opensslCiphers
+		if protocol == TLSv1_3 {
+			opensslOptions.CipherSuites = opensslCiphers
+		} else {
+			opensslOptions.Cipher = opensslCiphers
+		}
 		if opensslOptions.ServerName == "" {
 			// If there are multiple VHOST openssl returns errors unless hostname is specified (ex: projectdiscovery.io)
 			opensslOptions.ServerName = hostname

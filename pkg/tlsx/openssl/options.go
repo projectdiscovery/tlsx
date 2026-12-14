@@ -69,6 +69,7 @@ func getProtocol(versionTLS string) (Protocols, error) {
 type Options struct {
 	Address       string    // host:port address to connect
 	Cipher        []string  // Cipher to use while connecting
+	CipherSuites  []string  // TLS 1.3 cipher suites to use while connecting
 	ServerName    string    // Set TLS extension servername in ClientHello (SNI)
 	CertChain     bool      // Show Certificate Chain
 	Trace         bool      // Trace handshake messages and extensions
@@ -88,6 +89,9 @@ func (o *Options) Args() ([]string, error) {
 
 	if len(o.Cipher) != 0 {
 		args = append(args, "-cipher", strings.Join(o.Cipher, ","))
+	}
+	if len(o.CipherSuites) != 0 {
+		args = append(args, "-ciphersuites", strings.Join(o.CipherSuites, ":"))
 	}
 	if o.ServerName != "" {
 		args = append(args, "-servername", o.ServerName)

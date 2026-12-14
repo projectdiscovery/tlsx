@@ -141,6 +141,14 @@ readline:
 	case strings.HasPrefix(line, "Ciphersuite:"):
 		osession.Cipher = parseColonValue(line)
 	case strings.HasPrefix(line, "New,"):
+		if summary := strings.TrimSpace(strings.TrimPrefix(line, "New,")); summary != "" {
+			if protocol, _, ok := strings.Cut(summary, ","); ok {
+				protocol = strings.TrimSpace(protocol)
+				if strings.HasPrefix(protocol, "TLSv") || strings.HasPrefix(protocol, "DTLSv") {
+					osession.Protocol = protocol
+				}
+			}
+		}
 		if _, cipher, ok := strings.Cut(line, "Cipher is "); ok {
 			osession.Cipher = strings.TrimSpace(cipher)
 		}

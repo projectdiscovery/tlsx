@@ -43,6 +43,63 @@ func TestTLS13ProtocolMapping(t *testing.T) {
 	require.Contains(t, args, "-trace")
 }
 
+func TestOpenSSLTraceSupportDetection(t *testing.T) {
+	require.True(t, supportsOpenSSLTrace("s_client options:\n -connect host:port\n -trace\n"))
+	require.False(t, supportsOpenSSLTrace("s_client options:\n -connect host:port\n"))
+}
+
+func TestTLS13TraceIsOptional(t *testing.T) {
+	oldTraceSupported := traceSupported
+	t.Cleanup(func() { traceSupported = oldTraceSupported })
+	client := &Client{options: &clients.Options{}}
+
+	for _, test := range []struct {
+		name            string
+		traceSupported  bool
+		wantTraceOption bool
+	}{
+		{name: "without trace support"},
+		{name: "with trace support", traceSupported: true, wantTraceOption: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			traceSupported = test.traceSupported
+			opts, err := client.getOpenSSLopts("example.com", "", "443", clients.ConnectOptions{VersionTLS: "tls13"})
+			require.Nil(t, err)
+			require.Equal(t, test.wantTraceOption, opts.Trace)
+			args, argsErr := opts.Args()
+			require.NoError(t, argsErr)
+			if test.wantTraceOption {
+				require.Contains(t, args, "-trace")
+			} else {
+				require.NotContains(t, args, "-trace")
+			}
+		})
+	}
+}
+
+func TestTLS13CipherSuiteArgs(t *testing.T) {
+	opts := &Options{
+		Address:      "example.test:443",
+		Protocol:     TLSv1_3,
+		CipherSuites: []string{"TLS_AES_128_GCM_SHA256", "TLS_AES_256_GCM_SHA384"},
+	}
+	args, err := opts.Args()
+	require.NoError(t, err)
+	require.Contains(t, args, "-ciphersuites")
+	require.Contains(t, args, "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384")
+	require.NotContains(t, args, "-cipher")
+
+	legacyArgs, err := (&Options{Address: "example.test:443", Cipher: []string{"ECDHE-RSA-AES128-GCM-SHA256"}}).Args()
+	require.NoError(t, err)
+	require.Contains(t, legacyArgs, "-cipher")
+	require.NotContains(t, legacyArgs, "-ciphersuites")
+}
+
+func TestGetTLS13CipherSuites(t *testing.T) {
+	input := []string{"ECDHE-RSA-AES128-GCM-SHA256", "TLS_AES_128_GCM_SHA256", "TLS_CHACHA20_POLY1305_SHA256"}
+	require.Equal(t, []string{"TLS_AES_128_GCM_SHA256", "TLS_CHACHA20_POLY1305_SHA256"}, getTLS13CipherSuites(input))
+}
+
 func TestReadModernOpenSSLSessionData(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -51,7 +108,7 @@ func TestReadModernOpenSSLSessionData(t *testing.T) {
 	}{
 		{
 			name:   "session summary",
-			data:   "CONNECTED(00000003)\nNew, TLSv1.3, Cipher is TLS_AES_256_GCM_SHA384\nProtocol: TLSv1.3\n",
+			data:   "CONNECTED(00000003)\nNew, TLSv1.3, Cipher is TLS_AES_256_GCM_SHA384\n",
 			cipher: "TLS_AES_256_GCM_SHA384",
 		},
 		{
@@ -317,6 +374,21 @@ func TestGetOpenSSLOptsCiphers(t *testing.T) {
 			VersionTLS: "tls12",
 		})
 		require.Nil(t, err)
+		require.Empty(t, opts.Cipher)
+	})
+
+	t.Run("TLS 1.3 uses cipher suites", func(t *testing.T) {
+		tls13Ciphers := getTLS13CipherSuites(AllCiphersNames)
+		if len(tls13Ciphers) == 0 {
+			t.Skip("no TLS 1.3 cipher suites supported by openssl")
+		}
+		client := &Client{options: &clients.Options{}}
+		opts, err := client.getOpenSSLopts("example.com", "", "443", clients.ConnectOptions{
+			VersionTLS: "tls13",
+			Ciphers:    []string{tls13Ciphers[0]},
+		})
+		require.Nil(t, err)
+		require.Equal(t, []string{tls13Ciphers[0]}, opts.CipherSuites)
 		require.Empty(t, opts.Cipher)
 	})
 
