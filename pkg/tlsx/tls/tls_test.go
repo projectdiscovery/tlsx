@@ -522,8 +522,8 @@ func TestTLSChainSignatureAlgorithms(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if response.CertificateResponse.SignatureAlgorithm != "ML-DSA-65" {
-			t.Errorf("expected leaf signature algorithm ML-DSA-65, got %q", response.CertificateResponse.SignatureAlgorithm)
+		if response.SignatureAlgorithm != "ML-DSA-65" {
+			t.Errorf("expected leaf signature algorithm ML-DSA-65, got %q", response.SignatureAlgorithm)
 		}
 		if !includeChain {
 			if len(response.Chain) != 0 {

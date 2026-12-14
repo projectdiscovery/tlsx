@@ -129,7 +129,7 @@ func runZTLSSignatureAlgorithmCase(t *testing.T, issuerKey, leafKey crypto.Signe
 	if err != nil {
 		t.Fatalf("ztls handshake failed: %s", err)
 	}
-	if got := response.CertificateResponse.SignatureAlgorithm; got != want {
+	if got := response.SignatureAlgorithm; got != want {
 		t.Fatalf("expected leaf signature %q, got %q", want, got)
 	}
 	if len(response.Chain) != 1 {
