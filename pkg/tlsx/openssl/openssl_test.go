@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -684,9 +685,14 @@ func TestParseCertificatesWithInvalidChainCert(t *testing.T) {
 	}
 	certDER, err := x509.CreateCertificate(rand.Reader, certTemplate, certTemplate, &key.PublicKey, key)
 	require.NoError(t, err)
+	auxDER, err := x509.CreateCertificate(rand.Reader, certTemplate, certTemplate, &key.PublicKey, key)
+	require.NoError(t, err)
+	auxDER = withNegativeSerialNumber(t, auxDER)
+	_, err = x509.ParseCertificate(auxDER)
+	require.Error(t, err)
 
 	output := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER})) +
-		string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("invalid intermediate")}))
+		string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: auxDER}))
 
 	certs, err := parseCertificatesWithInvalidChainCerts(output)
 	require.NoError(t, err)
@@ -695,6 +701,40 @@ func TestParseCertificatesWithInvalidChainCert(t *testing.T) {
 
 	_, err = parseCertificates(output)
 	require.Error(t, err)
+}
+
+func withNegativeSerialNumber(t *testing.T, certificateDER []byte) []byte {
+	t.Helper()
+
+	var certificate asn1.RawValue
+	rest, err := asn1.Unmarshal(certificateDER, &certificate)
+	require.NoError(t, err)
+	require.Empty(t, rest)
+
+	var tbsCertificate asn1.RawValue
+	_, err = asn1.Unmarshal(certificate.Bytes, &tbsCertificate)
+	require.NoError(t, err)
+
+	var firstField asn1.RawValue
+	remaining, err := asn1.Unmarshal(tbsCertificate.Bytes, &firstField)
+	require.NoError(t, err)
+	serialOffsetInTBS := 0
+	serial := firstField
+	if firstField.Class == asn1.ClassContextSpecific && firstField.Tag == 0 {
+		serialOffsetInTBS = len(firstField.FullBytes)
+		remaining, err = asn1.Unmarshal(remaining, &serial)
+		require.NoError(t, err)
+	}
+	require.Equal(t, asn1.TagInteger, serial.Tag)
+	require.Equal(t, []byte{1}, serial.Bytes)
+
+	certificateHeaderLength := len(certificate.FullBytes) - len(certificate.Bytes)
+	tbsHeaderLength := len(tbsCertificate.FullBytes) - len(tbsCertificate.Bytes)
+	serialHeaderLength := len(serial.FullBytes) - len(serial.Bytes)
+	serialValueOffset := certificateHeaderLength + tbsHeaderLength + serialOffsetInTBS + serialHeaderLength
+	negativeSerialDER := append([]byte(nil), certificateDER...)
+	negativeSerialDER[serialValueOffset] = 0xff // DER INTEGER -1, preserving the encoded length.
+	return negativeSerialDER
 }
 
 func TestShouldAllowInvalidChainCerts(t *testing.T) {
@@ -740,10 +780,24 @@ func TestTLS13TraceAllowsInvalidAuxiliaryCertificate(t *testing.T) {
 	require.NoError(t, err)
 	leaf, err := x509.ParseCertificate(certDER)
 	require.NoError(t, err)
+	auxTemplate := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "auxiliary.example"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign,
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+	}
+	auxDER, err := x509.CreateCertificate(rand.Reader, auxTemplate, auxTemplate, &key.PublicKey, key)
+	require.NoError(t, err)
+	auxDER = withNegativeSerialNumber(t, auxDER)
+	_, err = x509.ParseCertificate(auxDER)
+	require.Error(t, err)
 
 	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
 		Certificates: []tls.Certificate{{
-			Certificate: [][]byte{certDER, []byte("invalid intermediate")},
+			Certificate: [][]byte{certDER, auxDER},
 			PrivateKey:  key,
 			Leaf:        leaf,
 		}},
@@ -767,6 +821,28 @@ func TestTLS13TraceAllowsInvalidAuxiliaryCertificate(t *testing.T) {
 
 	host, port, err := net.SplitHostPort(listener.Addr().String())
 	require.NoError(t, err)
+	traceOpts := &Options{
+		Address:    net.JoinHostPort(host, port),
+		ServerName: "example.com",
+		CertChain:  true,
+		Trace:      true,
+		Protocol:   TLSv1_3,
+	}
+	traceArgs, err := traceOpts.Args()
+	require.NoError(t, err)
+	traceOutput, err := execOpenSSL(context.Background(), traceArgs)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, strings.Count(traceOutput.Stdout, "-----BEGIN CERTIFICATE-----"), 2)
+	_, err = parseCertificates(traceOutput.Stdout)
+	require.Error(t, err)
+	parsedCerts, err := parseCertificatesWithInvalidChainCerts(traceOutput.Stdout)
+	require.NoError(t, err)
+	require.NotEmpty(t, parsedCerts)
+	require.Equal(t, certDER, parsedCerts[0].Raw)
+	for _, cert := range parsedCerts {
+		require.NotEqual(t, auxDER, cert.Raw)
+	}
+
 	for _, test := range []struct {
 		name     string
 		tlsChain bool
@@ -784,6 +860,8 @@ func TestTLS13TraceAllowsInvalidAuxiliaryCertificate(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, response)
 			require.Equal(t, "example.com", response.SubjectCN)
+			require.Equal(t, "tls13", response.Version)
+			require.True(t, strings.HasPrefix(response.Cipher, "TLS_"), "unexpected TLS 1.3 cipher %q", response.Cipher)
 			require.True(t, response.Untrusted)
 		})
 	}
