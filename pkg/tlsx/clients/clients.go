@@ -427,12 +427,15 @@ func IsSelfSigned(authorityKeyID, subjectKeyID []byte, SANs []string) bool {
 
 // IsMisMatchedCert returns true if cert names(subject common name + alternative names) does not contain host
 func IsMisMatchedCert(host string, alternativeNames []string) bool {
-	// A fully qualified name may end with a dot ("example.com."); it names the
-	// same host, so compare without it.
+	// A fully qualified host may end with a dot ("example.com."); it names the
+	// same host, so compare without it. Certificate names are taken as written,
+	// as crypto/x509 does: a dNSName with a trailing dot is not a valid name.
 	host = strings.TrimSuffix(host, ".")
+	if host == "" {
+		return true
+	}
 	hostTokens := strings.Split(host, ".")
 	for _, alternativeName := range alternativeNames {
-		alternativeName = strings.TrimSuffix(alternativeName, ".")
 		// if not wildcard, return false if name matches the host
 		if !strings.Contains(alternativeName, "*") {
 			if strings.EqualFold(alternativeName, host) || isSameIP(alternativeName, host) {

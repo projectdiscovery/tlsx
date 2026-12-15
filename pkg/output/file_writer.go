@@ -27,7 +27,10 @@ func (w *fileWriter) Write(data []byte) error {
 		return err
 	}
 	_, err = w.writer.WriteRune('\n')
-	return err
+	if err != nil {
+		return err
+	}
+	return w.writer.Flush()
 }
 
 // Close closes the underlying writer flushing everything to disk.
