@@ -110,6 +110,31 @@ func Test_InputCIDR_processInputItem(t *testing.T) {
 	require.ElementsMatch(t, expected, got, "could not get correct taskInputs")
 }
 
+func Test_InputCIDRWithWhitespace_processInputItem(t *testing.T) {
+	options := &clients.Options{
+		Ports: []string{"443"},
+	}
+	runner := &Runner{options: options}
+
+	inputs := make(chan taskInput)
+	expected := []taskInput{
+		{host: "10.0.0.0", port: "443"},
+		{host: "10.0.0.1", port: "443"},
+		{host: "10.0.0.2", port: "443"},
+		{host: "10.0.0.3", port: "443"},
+	}
+	go func() {
+		defer close(inputs)
+		runner.processInputItem("  10.0.0.0/30 \t\n", inputs)
+		runner.processInputItem("   \t  ", inputs)
+	}()
+	var got []taskInput
+	for task := range inputs {
+		got = append(got, task)
+	}
+	require.ElementsMatch(t, expected, got, "padded CIDR should expand to all hosts and blank input should be ignored")
+}
+
 func Test_InputASN_processInputItem(t *testing.T) {
 
 	// skip if keys are missing
