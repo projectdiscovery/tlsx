@@ -93,6 +93,9 @@ type Options struct {
 	Ciphers goflags.StringSlice
 	// TLSGroups is a list of key exchange groups to offer (ctls scan mode only)
 	TLSGroups goflags.StringSlice
+	// StartTLS is the plaintext protocol to upgrade before the tls handshake
+	// (smtp, imap, pop3, ftp, ldap, postgres)
+	StartTLS string
 	// ALPN is the list of application protocols to offer with ALPN (ctls and ztls scan modes)
 	ALPN goflags.StringSlice
 	// CACertificate is the CA certificate for connection
@@ -216,6 +219,8 @@ type Response struct {
 	// Error is the optional error for tls request included
 	// with errors_json flag.
 	Error string `json:"error,omitempty"`
+	// StartTLS is the plaintext protocol that was upgraded before the handshake
+	StartTLS string `json:"starttls,omitempty"`
 	// Version is the tls version responded by the server
 	Version string `json:"tls_version,omitempty"`
 	// Cipher is the cipher for the tls request

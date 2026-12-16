@@ -264,7 +264,7 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 	if err != nil {
 		return enumeratedCiphers, errorutil.NewWithErr(err).Msgf("failed to setup connection pool") //nolint
 	}
-	pool.Dialer = c.dialer
+	pool.Dialer = c.options.Dialer()
 	go func() {
 		if err := pool.Run(); err != nil && !errors.Is(err, context.Canceled) {
 			gologger.Error().Msgf("tlsx: ztls: failed to run connection pool: %v", err)

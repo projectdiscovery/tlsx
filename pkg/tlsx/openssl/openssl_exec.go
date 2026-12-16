@@ -67,6 +67,13 @@ func getCiphers() ([]string, error) {
 	return ciphers, nil
 }
 
+// rejectsStartTLS reports whether s_client refused the -starttls value: the
+// accepted protocols differ between OpenSSL and LibreSSL and between versions.
+// OpenSSL lists the valid values, LibreSSL prints its usage.
+func rejectsStartTLS(stderr string) bool {
+	return strings.Contains(stderr, "Value must be one of") || strings.HasPrefix(strings.TrimSpace(stderr), "usage: s_client")
+}
+
 // read openssl s_client response
 func getResponse(ctx context.Context, opts *Options, allowInvalidChainCerts bool) (*Response, errorutils.Error) { //nolint
 	args, errx := opts.Args()
@@ -76,6 +83,9 @@ func getResponse(ctx context.Context, opts *Options, allowInvalidChainCerts bool
 	result, err := execOpenSSL(ctx, args)
 	if err != nil {
 		return nil, errorutils.NewWithErr(err).WithTag(PkgTag, BinaryPath).Msgf("failed to execute openssl got %v", result.Stderr).Msgf(commadFormat, result.Command) //nolint
+	}
+	if opts.StartTLS != "" && rejectsStartTLS(result.Stderr) {
+		return nil, errorutils.NewWithTag(PkgTag, "this openssl binary does not support -starttls %v", opts.StartTLS).Msgf(commadFormat, result.Command) //nolint
 	}
 	response := &Response{}
 	if !strings.Contains(result.Stdout, "CONNECTED") {

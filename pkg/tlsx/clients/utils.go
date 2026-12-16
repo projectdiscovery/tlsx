@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/projectdiscovery/tlsx/pkg/tlsx/starttls"
 	"github.com/projectdiscovery/utils/errkit"
 	iputil "github.com/projectdiscovery/utils/ip"
 	mapsutil "github.com/projectdiscovery/utils/maps"
@@ -128,6 +129,23 @@ func IntersectStringSlices(s1 []string, s2 []string) []string {
 	return res
 }
 
+// Dialer returns the dialer scan connections are opened with. With StartTLS
+// set, every connection it returns has completed the plaintext upgrade.
+func (o *Options) Dialer() starttls.ContextDialer {
+	if o.StartTLS == "" {
+		return o.Fastdialer
+	}
+	timeout := o.Timeout
+	if timeout <= 0 {
+		timeout = 5
+	}
+	return &starttls.Dialer{
+		Dialer:   o.Fastdialer,
+		Protocol: starttls.Protocol(o.StartTLS),
+		Timeout:  time.Duration(timeout) * time.Second,
+	}
+}
+
 // GetAddress return address string from user input
 func GetConn(ctx context.Context, hostname, ip, port string, inputOpts *Options) (net.Conn, error) {
 	var address string
@@ -140,7 +158,7 @@ func GetConn(ctx context.Context, hostname, ip, port string, inputOpts *Options)
 	if (hostname == "" && ip == "") || port == "" {
 		return nil, errkit.Newf("client requires valid address got port=%v,hostname=%v,ip=%v", port, hostname, ip)
 	}
-	rawConn, err := inputOpts.Fastdialer.Dial(ctx, "tcp", address)
+	rawConn, err := inputOpts.Dialer().Dial(ctx, "tcp", address)
 	if err != nil {
 		return nil, errkit.Wrap(err, "could not dial address")
 	}

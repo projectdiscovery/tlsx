@@ -6,6 +6,7 @@ import (
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/gologger/levels"
+	"github.com/projectdiscovery/tlsx/pkg/tlsx/starttls"
 	"github.com/projectdiscovery/utils/errkit"
 	fileutil "github.com/projectdiscovery/utils/file"
 	updateutils "github.com/projectdiscovery/utils/update"
@@ -46,8 +47,18 @@ func (r *Runner) validateOptions() error {
 	if r.options.Timeout <= 0 {
 		r.options.Timeout = 5
 	}
+	if r.options.StartTLS != "" {
+		protocol, err := starttls.Parse(r.options.StartTLS)
+		if err != nil {
+			return err
+		}
+		r.options.StartTLS = string(protocol)
+	}
 	if r.options.CipherConcurrency <= 0 {
 		r.options.CipherConcurrency = 10
+		if r.options.StartTLS != "" {
+			r.options.CipherConcurrency = starttls.EnumConcurrency
+		}
 	}
 	probeSpecified := r.options.SO || r.options.TLSVersion || r.options.Cipher || r.options.Expired || r.options.SelfSigned || r.options.Hash != "" || r.options.Jarm || r.options.MisMatched || r.options.Revoked || r.options.WildcardCertCheck
 	if r.options.RespOnly && probeSpecified {

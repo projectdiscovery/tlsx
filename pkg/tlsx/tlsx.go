@@ -114,10 +114,11 @@ func (s *Service) ConnectWithOptions(host, ip, port string, options clients.Conn
 	}
 
 	resp.PostQuantum = clients.ClassifyPostQuantum(resp)
+	resp.StartTLS = s.options.StartTLS
 
 	if s.options.Jarm {
 		port, _ := strconv.Atoi(port)
-		jarmhash, err := jarm.HashWithDialer(s.options.Fastdialer, host, port, s.options.Timeout)
+		jarmhash, err := jarm.HashWithDialer(s.options.Dialer(), host, port, s.options.Timeout)
 		if err != nil {
 			return resp, err
 		}
