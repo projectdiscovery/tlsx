@@ -2,6 +2,7 @@
 package openssl
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"net"
@@ -87,10 +88,10 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 	if err != nil {
 		return nil, err
 	}
-	// verification needs the leaf and its intermediates from the same handshake
-	opensslOpts.CertChain = c.options.VerifyServerCertificate
+	// Verification and chain output need the leaf and its intermediates from the same handshake.
+	opensslOpts.CertChain = c.options.VerifyServerCertificate || c.options.TLSChain
 	// Here _ contains handshake errors and other errors returned by openssl
-	resp, errx := getResponse(ctx, opensslOpts)
+	resp, errx := getResponse(ctx, opensslOpts, c.options.TLSChain && !c.options.VerifyServerCertificate)
 	if errx != nil {
 		return nil, errx.Msgf("failed to response from openssl").WithTag(PkgTag) //nolint
 	}
@@ -120,17 +121,24 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 	} else {
 		certs = getCertChain(ctx, opensslOpts)
 	}
+	chainCerts := certificatesWithoutLeaf(certs, resp.AllCerts[0])
 	response.Untrusted = clients.IsUntrustedCA(certs)
 
-	// Note: openssl s_client does not return server certificate if certificate chain is requested
 	if c.options.TLSChain {
 		responses := []*clients.CertificateResponse{}
-		for _, v := range certs {
+		for _, v := range chainCerts {
 			responses = append(responses, clients.Convertx509toResponse(c.options, hostname, v, c.options.Cert))
 		}
 		response.Chain = responses
 	}
 	return response, nil
+}
+
+func certificatesWithoutLeaf(certs []*x509.Certificate, leaf *x509.Certificate) []*x509.Certificate {
+	if len(certs) > 0 && leaf != nil && bytes.Equal(certs[0].Raw, leaf.Raw) {
+		return certs[1:]
+	}
+	return certs
 }
 
 // EnumerateCiphers enumerates all supported ciphers of openssl on target
@@ -156,7 +164,7 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 			ctx, cancel := context.WithTimeout(context.TODO(), time.Duration(c.options.Timeout)*time.Second)
 			defer cancel()
 
-			if resp, errx := getResponse(ctx, opensslOpts); errx == nil && resp.Session.Cipher != "0000" {
+			if resp, errx := getResponse(ctx, opensslOpts, false); errx == nil && resp.Session.Cipher != "0000" {
 				// 0000 indicates handshake failure
 				enumeratedCiphers = append(enumeratedCiphers, resp.Session.Cipher)
 			}
@@ -235,12 +243,12 @@ func (c *Client) getOpenSSLopts(hostname, ip, port string, options clients.Conne
 	return opensslOptions, nil
 }
 
-// Openssl s_client does not dump certificate chain unless specified
-// and if specified does not dump server certificate
+// getCertChain returns the certificates presented by the server in leaf-first order.
 func getCertChain(ctx context.Context, opts *Options) []*x509.Certificate {
 	responses := []*x509.Certificate{}
-	opts.CertChain = true
-	args, _ := opts.Args()
+	chainOpts := *opts
+	chainOpts.CertChain = true
+	args, _ := chainOpts.Args()
 	result, er := execOpenSSL(ctx, args)
 	if er != nil {
 		return responses

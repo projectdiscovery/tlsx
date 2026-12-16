@@ -16,6 +16,7 @@ import (
 	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/clients"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/ztls"
+	zx509 "github.com/zmap/zcrypto/x509"
 )
 
 func TestClientCertRequired(t *testing.T) {
@@ -228,6 +229,14 @@ func TestZTLSNegotiatesTLS13(t *testing.T) {
 	}
 	if resp.ClientCertRequired != nil {
 		t.Fatal("expected client cert requirement to be omitted for tls 1.3")
+	}
+}
+
+func TestConvertCertificateSignatureAlgorithm(t *testing.T) {
+	cert := &zx509.Certificate{SignatureAlgorithm: zx509.SHA256WithRSA}
+	response := ztls.ConvertCertificateToResponse(&clients.Options{}, "example.com", cert)
+	if response.SignatureAlgorithm != "SHA256-RSA" {
+		t.Fatalf("expected SHA256-RSA, got %q", response.SignatureAlgorithm)
 	}
 }
 

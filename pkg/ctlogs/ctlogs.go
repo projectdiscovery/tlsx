@@ -276,7 +276,7 @@ func (service *CTLogsService) fetchNewEntries(source *CTLogSource) error {
 
 	if service.options.Verbose {
 		lag := sth.TreeSize - start
-		gologger.Info().Msgf("[%s] Fetched %d entries (%d-%d), TreeSize: %d, Lag: %d", 
+		gologger.Info().Msgf("[%s] Fetched %d entries (%d-%d), TreeSize: %d, Lag: %d",
 			source.Client.Info().Description, len(entries), start, end-1, sth.TreeSize, lag)
 	}
 
@@ -330,7 +330,7 @@ func (service *CTLogsService) processEntry(source *CTLogSource, entry *ct.LogEnt
 	if service.options.Callback != nil {
 		clientInfo := source.Client.Info()
 		lag := source.TreeSize - index
-		
+
 		meta := EntryMeta{
 			SourceID:       service.formatSourceID(clientInfo.Description),
 			SourceDesc:     clientInfo.Description,
@@ -402,18 +402,23 @@ func ConvertCertificateToResponseWithMeta(cert *x509.Certificate, sourceName str
 	}
 
 	// Create certificate response
+	signatureAlgorithm := clients.SignatureAlgorithmFromCertificate(cert.Raw)
+	if signatureAlgorithm == "" {
+		signatureAlgorithm = cert.SignatureAlgorithm.String()
+	}
 	certResp := &clients.CertificateResponse{
-		NotBefore:    cert.NotBefore,
-		NotAfter:     cert.NotAfter,
-		SubjectDN:    cert.Subject.String(),
-		SubjectCN:    cert.Subject.CommonName,
-		SubjectAN:    cert.DNSNames,
-		Serial:       cert.SerialNumber.String(),
-		IssuerDN:     cert.Issuer.String(),
-		IssuerCN:     cert.Issuer.CommonName,
-		Expired:      cert.NotAfter.Before(now),
-		SelfSigned:   clients.IsSelfSigned(cert.AuthorityKeyId, cert.SubjectKeyId, cert.DNSNames),
-		WildCardCert: clients.IsWildCardCert(cert.DNSNames),
+		NotBefore:          cert.NotBefore,
+		NotAfter:           cert.NotAfter,
+		SignatureAlgorithm: signatureAlgorithm,
+		SubjectDN:          cert.Subject.String(),
+		SubjectCN:          cert.Subject.CommonName,
+		SubjectAN:          cert.DNSNames,
+		Serial:             cert.SerialNumber.String(),
+		IssuerDN:           cert.Issuer.String(),
+		IssuerCN:           cert.Issuer.CommonName,
+		Expired:            cert.NotAfter.Before(now),
+		SelfSigned:         clients.IsSelfSigned(cert.AuthorityKeyId, cert.SubjectKeyId, cert.DNSNames),
+		WildCardCert:       clients.IsWildCardCert(cert.DNSNames),
 	}
 
 	// Add organization information

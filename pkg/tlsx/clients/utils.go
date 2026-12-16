@@ -3,6 +3,8 @@ package clients
 import (
 	"context"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/hex"
 	"errors"
 	"math/big"
@@ -19,19 +21,20 @@ func Convertx509toResponse(options *Options, hostname string, cert *x509.Certifi
 	domainNames := []string{cert.Subject.CommonName}
 	domainNames = append(domainNames, cert.DNSNames...)
 	response := &CertificateResponse{
-		SubjectAN:    cert.DNSNames,
-		Emails:       cert.EmailAddresses,
-		NotBefore:    cert.NotBefore,
-		NotAfter:     cert.NotAfter,
-		Expired:      IsExpired(cert.NotAfter),
-		SelfSigned:   IsSelfSigned(cert.AuthorityKeyId, cert.SubjectKeyId, cert.DNSNames),
-		MisMatched:   IsMisMatchedCert(hostname, append(IPAddressesToStrings(cert.IPAddresses), domainNames...)),
-		Revoked:      IsTLSRevoked(options, cert),
-		WildCardCert: IsWildCardCert(domainNames),
-		IssuerCN:     cert.Issuer.CommonName,
-		IssuerOrg:    cert.Issuer.Organization,
-		SubjectCN:    cert.Subject.CommonName,
-		SubjectOrg:   cert.Subject.Organization,
+		SubjectAN:          cert.DNSNames,
+		Emails:             cert.EmailAddresses,
+		NotBefore:          cert.NotBefore,
+		NotAfter:           cert.NotAfter,
+		Expired:            IsExpired(cert.NotAfter),
+		SelfSigned:         IsSelfSigned(cert.AuthorityKeyId, cert.SubjectKeyId, cert.DNSNames),
+		MisMatched:         IsMisMatchedCert(hostname, append(IPAddressesToStrings(cert.IPAddresses), domainNames...)),
+		Revoked:            IsTLSRevoked(options, cert),
+		WildCardCert:       IsWildCardCert(domainNames),
+		IssuerCN:           cert.Issuer.CommonName,
+		IssuerOrg:          cert.Issuer.Organization,
+		SignatureAlgorithm: signatureAlgorithmName(cert),
+		SubjectCN:          cert.Subject.CommonName,
+		SubjectOrg:         cert.Subject.Organization,
 		FingerprintHash: CertificateResponseFingerprintHash{
 			MD5:    MD5Fingerprint(cert.Raw),
 			SHA1:   SHA1Fingerprint(cert.Raw),
@@ -48,6 +51,28 @@ func Convertx509toResponse(options *Options, hostname string, cert *x509.Certifi
 		response.Domains = GetUniqueDomainsFromCert(response)
 	}
 	return response
+}
+
+func signatureAlgorithmName(cert *x509.Certificate) string {
+	if cert.SignatureAlgorithm != x509.UnknownSignatureAlgorithm {
+		return cert.SignatureAlgorithm.String()
+	}
+
+	var algorithm pkix.AlgorithmIdentifier
+	if rest, err := asn1.Unmarshal(cert.RawSignatureAlgorithm, &algorithm); err == nil && len(rest) == 0 && len(algorithm.Algorithm) > 0 {
+		return algorithm.Algorithm.String()
+	}
+	return "unknown"
+}
+
+// SignatureAlgorithmFromCertificate returns the signature algorithm of a DER-encoded certificate.
+// An empty string is returned when the certificate cannot be parsed.
+func SignatureAlgorithmFromCertificate(rawCert []byte) string {
+	cert, err := x509.ParseCertificate(rawCert)
+	if err != nil {
+		return ""
+	}
+	return signatureAlgorithmName(cert)
 }
 
 // IPAddressesToStrings returns the string form of the certificate IP addresses

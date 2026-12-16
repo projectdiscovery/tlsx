@@ -329,6 +329,8 @@ type CertificateResponse struct {
 	IssuerCN string `json:"issuer_cn,omitempty"`
 	// IssuerOrg is the organization for cert issuer
 	IssuerOrg []string `json:"issuer_org,omitempty"`
+	// SignatureAlgorithm is the algorithm used to sign this certificate
+	SignatureAlgorithm string `json:"signature_algorithm"`
 	// Emails is a list of Emails for the certificate
 	Emails []string `json:"emails,omitempty"`
 	// FingerprintHash is the hashes for certificate

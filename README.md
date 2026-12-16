@@ -111,7 +111,7 @@ CONFIGURATIONS:
    -min-version string          minimum tls version to accept (ssl30,tls10,tls11,tls12,tls13)
    -max-version string          maximum tls version to accept (ssl30,tls10,tls11,tls12,tls13)
    -cert, -certificate          include certificates in json output (PEM format)
-   -tc, -tls-chain              include certificates chain in json output
+   -tc, -tls-chain              include certificates chain in json output, with each certificate's signature algorithm
    -vc, -verify-cert            enable verification of server certificate
    -ob, -openssl-binary string  OpenSSL Binary Path
    -hf, -hardfail               strategy to use if encountered errors while checking revocation status
@@ -416,6 +416,7 @@ echo example.com | tlsx -json -silent | jq .
   ],
   "issuer_dn": "CN=DigiCert TLS RSA SHA256 2020 CA1, O=DigiCert Inc, C=US",
   "issuer_cn": "DigiCert TLS RSA SHA256 2020 CA1",
+  "signature_algorithm": "SHA256-RSA",
   "issuer_org": [
     "DigiCert Inc"
   ],
@@ -428,6 +429,8 @@ echo example.com | tlsx -json -silent | jq .
   "sni": "example.com"
 }
 ```
+
+The leaf certificate's `signature_algorithm` is included in JSON by default. The value names the algorithm that signed the certificate, such as `SHA256-RSA` or `ML-DSA-65`; it is distinct from the TLS `key_exchange`. Use `-tls-chain` (`-tc`) to include the server-presented certificate chain, with a `signature_algorithm` for each chain entry.
 
 ### PDCP Dashboard Integration
 
