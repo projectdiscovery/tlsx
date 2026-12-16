@@ -456,11 +456,25 @@ func IsTLSRevoked(options *Options, cert *x509.Certificate) bool {
 	if !options.Revoked || cert == nil {
 		return options.HardFail
 	}
+	// cfssl/revoke returns (true, true) before checking CRL/OCSP if the
+	// certificate is outside its [NotBefore, NotAfter] validity window.
+	// Copy with a valid window so expiration does not masquerade as revocation.
+	now := time.Now()
+	checkCert := cert
+	if !now.Before(cert.NotAfter) || !now.After(cert.NotBefore) {
+		copied := *cert
+		copied.NotBefore = now.Add(-time.Hour)
+		copied.NotAfter = now.Add(time.Hour)
+		checkCert = &copied
+	}
 	// - false, false: an error was encountered while checking revocations.
 	// - false, true:  the certificate was checked successfully, and it is not revoked.
 	// - true, true:   the certificate was checked successfully, and it is revoked.
 	// - true, false:  failure to check revocation status causes verification to fail
-	revoked, _ := revoke.VerifyCertificate(cert)
+	revoked, ok := revoke.VerifyCertificate(checkCert)
+	if !ok {
+		return options.HardFail
+	}
 	return revoked
 }
 
