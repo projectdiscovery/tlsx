@@ -475,14 +475,24 @@ func IsTLSRevoked(options *Options, cert *x509.Certificate) bool {
 	if !options.Revoked || cert == nil {
 		return options.HardFail
 	}
-	// cfssl reports every certificate outside its validity period as revoked
-	// without checking CRL or OCSP. Validity is reported separately, so give it
-	// a copy that is always within its validity period.
 	now := time.Now()
+	revoked, ok := isRevokedByCRL(cert, now)
+	if !ok {
+		return options.HardFail
+	}
+	if revoked {
+		return true
+	}
+	// cfssl checks OCSP only: without distribution points it fetches no CRL,
+	// so it adds nothing to its CRL cache, which is never pruned. It also
+	// reports every certificate outside its validity period as revoked without
+	// checking. Validity is reported separately, so give it a copy that is
+	// always within its validity period.
 	current := *cert
 	current.NotBefore, current.NotAfter = now.Add(-time.Hour), now.Add(time.Hour)
+	current.CRLDistributionPoints = nil
 
-	revoked, ok := revoke.VerifyCertificate(&current)
+	revoked, ok = revoke.VerifyCertificate(&current)
 	if !ok {
 		return options.HardFail
 	}
