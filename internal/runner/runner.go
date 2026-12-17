@@ -459,6 +459,9 @@ func (r *Runner) normalizeAndQueueInputs(inputs chan taskInput) error {
 				r.processCommaSeparatedTargets(text, inputs)
 			}
 		}
+		if err := scanner.Err(); err != nil {
+			return errkit.Wrap(err, "could not read input file")
+		}
 	}
 	if r.hasStdin {
 		scanner := bufio.NewScanner(os.Stdin)
@@ -466,6 +469,9 @@ func (r *Runner) normalizeAndQueueInputs(inputs chan taskInput) error {
 			if text := scanner.Text(); text != "" {
 				r.processCommaSeparatedTargets(text, inputs)
 			}
+		}
+		if err := scanner.Err(); err != nil {
+			return errkit.Wrap(err, "could not read stdin")
 		}
 	}
 	return nil
