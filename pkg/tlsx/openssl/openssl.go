@@ -118,18 +118,20 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 		ServerName:          opensslOpts.ServerName,
 		ClientCertRequired:  &resp.ClientCertRequired,
 	}
-	var certs []*x509.Certificate
-	if opensslOpts.CertChain {
-		certs = deduplicateCertificates(resp.AllCerts)
-	} else {
-		certs = getCertChain(ctx, opensslOpts)
-	}
 	// s_client lists the server's own certificate first, while ctls and ztls
 	// hand IsUntrustedCA the intermediates only (PeerCertificates[1:] and
 	// zcrypto's Certificates[1:]). The predicate asks whether the chain carries
 	// a self-signed CA that is not a known root, so a self-signed leaf must not
 	// count: -un has to answer the same on all three backends.
-	chainCerts := certificatesWithoutLeaf(certs, resp.AllCerts[0])
+	var chainCerts []*x509.Certificate
+	if opensslOpts.CertChain {
+		chainCerts = certificatesWithoutLeaf(deduplicateCertificates(resp.AllCerts), resp.AllCerts[0])
+	} else if certs := getCertChain(ctx, opensslOpts); len(certs) > 0 {
+		// This list comes from a second handshake, whose leaf can differ from
+		// resp.AllCerts[0] when the server rotates certificates, so drop it by
+		// position instead of by comparing it with the first handshake's leaf.
+		chainCerts = certs[1:]
+	}
 	response.Untrusted = clients.IsUntrustedCA(chainCerts)
 
 	if c.options.TLSChain {
