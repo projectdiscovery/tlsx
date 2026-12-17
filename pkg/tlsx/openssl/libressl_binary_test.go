@@ -13,6 +13,7 @@ func setupFakeBinary(t *testing.T, script string) string {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell script based fake binary")
 	}
+	t.Setenv("OPENSSL_CONF", "")
 	origPath, origConf, origLibre, origTag := BinaryPath, OPENSSL_CONF, IsLibreSSL, PkgTag
 	t.Cleanup(func() { BinaryPath, OPENSSL_CONF, IsLibreSSL, PkgTag = origPath, origConf, origLibre, origTag })
 	bin := filepath.Join(t.TempDir(), "openssl")
