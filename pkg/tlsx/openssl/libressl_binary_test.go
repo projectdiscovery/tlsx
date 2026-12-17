@@ -1,7 +1,6 @@
 package openssl
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -31,7 +30,7 @@ echo 'OpenSSL 3.0.2 15 Mar 2022'
 
 func assertConfExported(t *testing.T) {
 	t.Helper()
-	res, err := execOpenSSL(context.TODO(), []string{"s_client"})
+	res, err := execOpenSSL(t.Context(), []string{"s_client"})
 	if err != nil || res.Stdout != "conf="+OPENSSL_CONF+"\n" {
 		t.Fatalf("OPENSSL_CONF not exported on later call: err=%v stdout=%q", err, res.Stdout)
 	}
@@ -52,6 +51,8 @@ func TestUseOpenSSLBinaryLibreSSLAfterOpenSSL(t *testing.T) {
 
 func TestUseOpenSSLBinaryOpenSSLKeepsConf(t *testing.T) {
 	bin := setupFakeBinary(t, fakeOpenSSL)
+	// state as left by init() when LibreSSL was found first on PATH
+	IsLibreSSL, OPENSSL_CONF = true, ""
 	UseOpenSSLBinary(bin)
 	if IsLibreSSL || PkgTag != "OpenSSL3.0.2" || OPENSSL_CONF == "" {
 		t.Fatalf("unexpected state: IsLibreSSL=%v PkgTag=%q OPENSSL_CONF=%q", IsLibreSSL, PkgTag, OPENSSL_CONF)
