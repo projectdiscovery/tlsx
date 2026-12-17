@@ -1,6 +1,8 @@
 package clients
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -282,80 +284,64 @@ func TestIsMisMatchedCertWildcardCase(t *testing.T) {
 	assert.True(t, IsMisMatchedCert("aba.example.com", []string{"ab*ba.example.com"}))
 }
 
-func TestIsTLSRevokedExpiredCertAndHardFail(t *testing.T) {
-	caKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	require.NoError(t, err)
-
+func TestIsTLSRevokedStatus(t *testing.T) {
+	const goodSerial, revokedSerial = 1, 2
 	now := time.Now()
-	caTmpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: "test-ca"},
-		NotBefore:             now.Add(-24 * time.Hour),
-		NotAfter:              now.Add(24 * time.Hour),
-		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
-		BasicConstraintsValid: true,
-		IsCA:                  true,
-	}
-	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
-	require.NoError(t, err)
-	caCert, err := x509.ParseCertificate(caDER)
-	require.NoError(t, err)
 
-	revokedSerial := big.NewInt(100)
-	unrevokedSerial := big.NewInt(200)
-	crlDER, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	issuer := &x509.Certificate{KeyUsage: x509.KeyUsageCRLSign, SubjectKeyId: []byte{1}}
+	crl, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
 		Number:     big.NewInt(1),
 		ThisUpdate: now.Add(-time.Hour),
 		NextUpdate: now.Add(time.Hour),
 		RevokedCertificateEntries: []x509.RevocationListEntry{
-			{SerialNumber: revokedSerial, RevocationTime: now.Add(-2 * time.Hour)},
+			{SerialNumber: big.NewInt(revokedSerial), RevocationTime: now.Add(-time.Hour)},
 		},
-	}, caCert, caKey)
+	}, issuer, key)
 	require.NoError(t, err)
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/ca.cer":
-			_, _ = w.Write(caDER)
-		case "/crl.der":
-			_, _ = w.Write(crlDER)
-		default:
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/ca.crl" {
 			http.NotFound(w, r)
+			return
 		}
+		_, _ = w.Write(crl)
 	}))
-	defer srv.Close()
+	defer server.Close()
 
-	makeExpiredLeaf := func(serial *big.Int) *x509.Certificate {
-		leafKey, err := rsa.GenerateKey(rand.Reader, 2048)
-		require.NoError(t, err)
-		leafTmpl := &x509.Certificate{
-			SerialNumber:          serial,
-			Subject:               pkix.Name{CommonName: "expired.example.com"},
-			NotBefore:             now.Add(-48 * time.Hour),
-			NotAfter:              now.Add(-24 * time.Hour),
-			IssuingCertificateURL: []string{srv.URL + "/ca.cer"},
-			CRLDistributionPoints: []string{srv.URL + "/crl.der"},
-		}
-		leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, caCert, &leafKey.PublicKey, caKey)
-		require.NoError(t, err)
-		leafCert, err := x509.ParseCertificate(leafDER)
-		require.NoError(t, err)
-		return leafCert
+	const day = 24 * time.Hour
+	tests := []struct {
+		name         string
+		serial       int64
+		notBefore    time.Duration
+		notAfter     time.Duration
+		crlPath      string
+		want         bool
+		wantHardFail bool
+	}{
+		{"valid, not revoked", goodSerial, -day, day, "/ca.crl", false, false},
+		{"valid, revoked", revokedSerial, -day, day, "/ca.crl", true, true},
+		{"expired, not revoked", goodSerial, -2 * day, -day, "/ca.crl", false, false},
+		{"expired, revoked", revokedSerial, -2 * day, -day, "/ca.crl", true, true},
+		{"not yet valid, not revoked", goodSerial, day, 2 * day, "/ca.crl", false, false},
+		{"valid, CRL unavailable", goodSerial, -day, day, "/missing.crl", false, true},
+		{"expired, CRL unavailable", goodSerial, -2 * day, -day, "/missing.crl", false, true},
 	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			notBefore, notAfter := now.Add(test.notBefore), now.Add(test.notAfter)
+			cert := &x509.Certificate{
+				SerialNumber:          big.NewInt(test.serial),
+				NotBefore:             notBefore,
+				NotAfter:              notAfter,
+				CRLDistributionPoints: []string{server.URL + test.crlPath},
+			}
 
-	expiredNotRevoked := makeExpiredLeaf(unrevokedSerial)
-	assert.False(t, IsTLSRevoked(&Options{Revoked: true}, expiredNotRevoked))
-	assert.True(t, now.After(expiredNotRevoked.NotAfter), "caller certificate NotAfter must not be mutated")
-
-	expiredAndRevoked := makeExpiredLeaf(revokedSerial)
-	assert.True(t, IsTLSRevoked(&Options{Revoked: true}, expiredAndRevoked))
-
-	unreachableCert := &x509.Certificate{
-		SerialNumber:          big.NewInt(300),
-		NotBefore:             now.Add(-time.Hour),
-		NotAfter:              now.Add(time.Hour),
-		CRLDistributionPoints: []string{"http://127.0.0.1:1/unreachable.crl"},
+			assert.Equal(t, test.want, IsTLSRevoked(&Options{Revoked: true}, cert))
+			assert.Equal(t, test.wantHardFail, IsTLSRevoked(&Options{Revoked: true, HardFail: true}, cert))
+			assert.Equal(t, notBefore, cert.NotBefore, "the caller's certificate must not change")
+			assert.Equal(t, notAfter, cert.NotAfter, "the caller's certificate must not change")
+		})
 	}
-	assert.False(t, IsTLSRevoked(&Options{Revoked: true, HardFail: false}, unreachableCert))
-	assert.True(t, IsTLSRevoked(&Options{Revoked: true, HardFail: true}, unreachableCert))
 }
