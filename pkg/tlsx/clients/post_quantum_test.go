@@ -23,8 +23,11 @@ func TestClassifyPostQuantum(t *testing.T) {
 		{"classical", "X25519", cert("RSA", "SHA256-RSA"), &PostQuantum{KeyExchange: PostQuantumClassical, Certificate: PostQuantumClassical}},
 		{"group not reported by the engine", "", cert("RSA", "SHA256-RSA"), &PostQuantum{Certificate: PostQuantumClassical}},
 		{"ml-dsa certificate", "", cert("ML-DSA", "ML-DSA-65"), &PostQuantum{Certificate: PostQuantumPure}},
+		{"ml-dsa certificate as named in ztls scans", "", cert("MLDSA65", "ML-DSA-65"), &PostQuantum{Certificate: PostQuantumPure}},
 		{"ml-dsa key signed by a classical issuer", "", cert("ML-DSA", "ECDSA-SHA384"), &PostQuantum{Certificate: PostQuantumClassical}},
 		{"certificate algorithms unknown", "X25519", cert("", ""), &PostQuantum{KeyExchange: PostQuantumClassical}},
+		{"signature algorithm reported as an oid", "X25519", cert("ECDSA", "2.16.840.1.101.3.4.3.20"), &PostQuantum{KeyExchange: PostQuantumClassical}},
+		{"signature algorithm reported as unknown", "X25519", cert("ECDSA", "unknown"), &PostQuantum{KeyExchange: PostQuantumClassical}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

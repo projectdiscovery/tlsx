@@ -220,6 +220,7 @@ func TestCertificateResponseFields(t *testing.T) {
 		SubjectKeyId:          []byte{5, 6, 7, 8}, // Different from AuthorityKeyId
 		BasicConstraintsValid: true,
 		IsCA:                  false,
+		SignatureAlgorithm:    x509.SHA256WithRSA,
 	}
 
 	svcOpts := ServiceOptions{Verbose: false, Cert: false}
@@ -233,6 +234,7 @@ func TestCertificateResponseFields(t *testing.T) {
 	// Test all critical fields
 	assert.Equal(t, "test.example.com", certResp.SubjectCN)
 	assert.Equal(t, "Test CA", certResp.IssuerCN)
+	assert.Equal(t, "SHA256-RSA", certResp.SignatureAlgorithm)
 	assert.Equal(t, []string{"Test Org"}, certResp.SubjectOrg)
 	assert.Equal(t, []string{"Test CA Org"}, certResp.IssuerOrg)
 	assert.Equal(t, []string{"test.example.com", "*.test.example.com"}, certResp.SubjectAN)

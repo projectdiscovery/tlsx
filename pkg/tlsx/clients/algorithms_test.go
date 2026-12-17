@@ -101,10 +101,12 @@ func TestCertificateAlgorithmsMLDSA(t *testing.T) {
 	require.Zero(t, response.PublicKeyBits)
 	require.Equal(t, "ML-DSA-65", response.SignatureAlgorithm)
 
-	// zcrypto does not know ML-DSA, so ztls scans report it as empty
+	// zcrypto spells ML-DSA differently from crypto/x509, which is why ztls
+	// reads the signature name through crypto/x509
 	zcert, err := zx509.ParseCertificate(der)
 	require.NoError(t, err)
-	require.Empty(t, AlgorithmName(zcert.PublicKeyAlgorithm))
-	require.Empty(t, AlgorithmName(zcert.SignatureAlgorithm))
+	require.Equal(t, "MLDSA65", AlgorithmName(zcert.PublicKeyAlgorithm))
+	require.Equal(t, "MLDSA65", AlgorithmName(zcert.SignatureAlgorithm))
+	require.Equal(t, "ML-DSA-65", SignatureAlgorithmFromCertificate(der))
 	require.Zero(t, PublicKeyBits(zcert.PublicKey))
 }

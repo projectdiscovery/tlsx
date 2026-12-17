@@ -40,22 +40,30 @@ func ConvertCertificateToResponse(options *clients.Options, hostname string, cer
 	if cert == nil {
 		return nil
 	}
+	signatureAlgorithm := clients.SignatureAlgorithmFromCertificate(cert.Raw)
+	if signatureAlgorithm == "" {
+		signatureAlgorithm = cert.SignatureAlgorithmName()
+	}
+	if signatureAlgorithm == "" {
+		signatureAlgorithm = "unknown"
+	}
 	response := &clients.CertificateResponse{
-		SubjectAN:    cert.DNSNames,
-		Emails:       cert.EmailAddresses,
-		NotBefore:    cert.NotBefore,
-		NotAfter:     cert.NotAfter,
-		Expired:      clients.IsExpired(cert.NotAfter),
-		SelfSigned:   clients.IsSelfSigned(cert.AuthorityKeyId, cert.SubjectKeyId, cert.DNSNames),
-		MisMatched:   clients.IsMisMatchedCert(hostname, append(clients.IPAddressesToStrings(cert.IPAddresses), append(cert.DNSNames, cert.Subject.CommonName)...)),
-		Revoked:      clients.IsZTLSRevoked(options, cert),
-		WildCardCert: clients.IsWildCardCert(append(cert.DNSNames, cert.Subject.CommonName)),
-		IssuerDN:     cert.Issuer.String(),
-		IssuerCN:     cert.Issuer.CommonName,
-		IssuerOrg:    cert.Issuer.Organization,
-		SubjectDN:    cert.Subject.String(),
-		SubjectCN:    cert.Subject.CommonName,
-		SubjectOrg:   cert.Subject.Organization,
+		SubjectAN:          cert.DNSNames,
+		Emails:             cert.EmailAddresses,
+		NotBefore:          cert.NotBefore,
+		NotAfter:           cert.NotAfter,
+		Expired:            clients.IsExpired(cert.NotAfter),
+		SelfSigned:         clients.IsSelfSigned(cert.AuthorityKeyId, cert.SubjectKeyId, cert.DNSNames),
+		MisMatched:         clients.IsMisMatchedCert(hostname, append(clients.IPAddressesToStrings(cert.IPAddresses), append(cert.DNSNames, cert.Subject.CommonName)...)),
+		Revoked:            clients.IsZTLSRevoked(options, cert),
+		WildCardCert:       clients.IsWildCardCert(append(cert.DNSNames, cert.Subject.CommonName)),
+		IssuerDN:           cert.Issuer.String(),
+		IssuerCN:           cert.Issuer.CommonName,
+		IssuerOrg:          cert.Issuer.Organization,
+		SignatureAlgorithm: signatureAlgorithm,
+		SubjectDN:          cert.Subject.String(),
+		SubjectCN:          cert.Subject.CommonName,
+		SubjectOrg:         cert.Subject.Organization,
 		FingerprintHash: clients.CertificateResponseFingerprintHash{
 			MD5:    clients.MD5Fingerprint(cert.Raw),
 			SHA1:   clients.SHA1Fingerprint(cert.Raw),
@@ -64,7 +72,6 @@ func ConvertCertificateToResponse(options *clients.Options, hostname string, cer
 		Serial:             clients.FormatToSerialNumber(cert.SerialNumber),
 		PublicKeyAlgorithm: clients.AlgorithmName(cert.PublicKeyAlgorithm),
 		PublicKeyBits:      clients.PublicKeyBits(cert.PublicKey),
-		SignatureAlgorithm: clients.AlgorithmName(cert.SignatureAlgorithm),
 	}
 	if options.DisplayDns {
 		response.Domains = clients.GetUniqueDomainsFromCert(response)

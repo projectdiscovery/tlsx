@@ -50,15 +50,12 @@ func TestOpenssL(t *testing.T) {
 		t.Errorf("something went wrong expected version %v but got %v", "tls11", resp.Version)
 	}
 
-	if len(resp.Chain) == 0 || resp.Chain[0] == nil {
-		// cert chain length should at least be one(if self signed)
-		t.Errorf("invalid cert chain : %v", *resp)
-	} else {
-		cert := resp.Chain[0]
-		org := []string{"pd"}
-		if cert.IssuerCN != "scanme" || cert.SubjectCN != "scanme" || !reflect.DeepEqual(cert.IssuerOrg, org) || !reflect.DeepEqual(cert.SubjectOrg, org) {
-			t.Errorf("malformed response parsed from certificate got issuer: %v %v,subject %v %v", cert.IssuerCN, cert.IssuerOrg, cert.SubjectCN, cert.SubjectOrg)
-		}
+	if len(resp.Chain) != 0 {
+		t.Errorf("expected no additional chain certificates for the self-signed leaf, got %d", len(resp.Chain))
+	}
+	org := []string{"pd"}
+	if resp.IssuerCN != "scanme" || resp.SubjectCN != "scanme" || !reflect.DeepEqual(resp.IssuerOrg, org) || !reflect.DeepEqual(resp.SubjectOrg, org) {
+		t.Errorf("malformed leaf response got issuer: %v %v, subject %v %v", resp.IssuerCN, resp.IssuerOrg, resp.SubjectCN, resp.SubjectOrg)
 	}
 
 	for _, v := range dnsData.A {
