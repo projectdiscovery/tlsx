@@ -1,9 +1,14 @@
 package tls_test
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/mldsa"
+	"crypto/rand"
 	"fmt"
 	"io"
 	"log"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +21,8 @@ import (
 	"time"
 
 	ctls "crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 
 	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/clients"
@@ -439,6 +446,98 @@ func TestTLSGroups(t *testing.T) {
 				t.Errorf("expected configured groups %v, got %v", tc.wantGroups, resp.ConfiguredGroups)
 			}
 		})
+	}
+}
+
+func TestTLSChainSignatureAlgorithms(t *testing.T) {
+	log.SetOutput(io.Discard)
+
+	issuerKey, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Skipf("ML-DSA key generation unavailable: %s", err)
+	}
+	now := time.Now()
+	issuerTemplate := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "ML-DSA test CA"},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		SignatureAlgorithm:    x509.MLDSA65,
+	}
+	issuerDER, err := x509.CreateCertificate(rand.Reader, issuerTemplate, issuerTemplate, issuerKey.Public(), issuerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuerCert, err := x509.ParseCertificate(issuerDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafTemplate := &x509.Certificate{
+		SerialNumber:       big.NewInt(2),
+		Subject:            pkix.Name{CommonName: "localhost"},
+		DNSNames:           []string{"localhost"},
+		NotBefore:          now.Add(-time.Hour),
+		NotAfter:           now.Add(time.Hour),
+		KeyUsage:           x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:        []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		SignatureAlgorithm: x509.MLDSA65,
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTemplate, issuerCert, &leafKey.PublicKey, issuerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	server.TLS = &ctls.Config{Certificates: []ctls.Certificate{{
+		Certificate: [][]byte{leafDER, issuerDER},
+		PrivateKey:  leafKey,
+	}}}
+	server.StartTLS()
+	defer server.Close()
+
+	parsedURL, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dialer.Close()
+
+	for _, includeChain := range []bool{false, true} {
+		client, err := tls.New(&clients.Options{Fastdialer: dialer, TLSChain: includeChain, Timeout: 5})
+		if err != nil {
+			t.Fatal(err)
+		}
+		host := parsedURL.Hostname()
+		response, err := client.ConnectWithOptions(host, host, parsedURL.Port(), clients.ConnectOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if response.SignatureAlgorithm != "ML-DSA-65" {
+			t.Errorf("expected leaf signature algorithm ML-DSA-65, got %q", response.SignatureAlgorithm)
+		}
+		if !includeChain {
+			if len(response.Chain) != 0 {
+				t.Errorf("expected no chain without TLSChain, got %d certificates", len(response.Chain))
+			}
+			continue
+		}
+		if len(response.Chain) != 1 {
+			t.Fatalf("expected one presented chain certificate, got %d", len(response.Chain))
+		}
+		if response.Chain[0].SignatureAlgorithm != "ML-DSA-65" {
+			t.Errorf("expected chain signature algorithm ML-DSA-65, got %q", response.Chain[0].SignatureAlgorithm)
+		}
 	}
 }
 

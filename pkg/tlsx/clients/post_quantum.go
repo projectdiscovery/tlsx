@@ -58,11 +58,24 @@ func classifyKeyExchange(group string) string {
 // post-quantum: a forged signature defeats the certificate whatever its key.
 func classifyCertificate(cert *CertificateResponse) string {
 	switch {
-	case cert.PublicKeyAlgorithm == "" || cert.SignatureAlgorithm == "":
+	case cert.PublicKeyAlgorithm == "" || !isNamedSignatureAlgorithm(cert.SignatureAlgorithm):
 		return ""
-	case strings.HasPrefix(cert.PublicKeyAlgorithm, mlDSA) && strings.HasPrefix(cert.SignatureAlgorithm, mlDSA):
+	case isMLDSA(cert.PublicKeyAlgorithm) && isMLDSA(cert.SignatureAlgorithm):
 		return PostQuantumPure
 	default:
 		return PostQuantumClassical
 	}
+}
+
+// isNamedSignatureAlgorithm reports whether the parser recognised the
+// signature algorithm: one it does not know is reported as its OID or as
+// "unknown", which says nothing about being post-quantum or classical.
+func isNamedSignatureAlgorithm(name string) bool {
+	return name != "" && name != "unknown" && (name[0] < '0' || name[0] > '9')
+}
+
+// isMLDSA accepts both spellings in use: crypto/x509 writes ML-DSA-65 and
+// zcrypto, which names the public key in ztls scans, writes MLDSA65.
+func isMLDSA(name string) bool {
+	return strings.HasPrefix(name, mlDSA) || strings.HasPrefix(name, "MLDSA")
 }

@@ -2,12 +2,16 @@ package openssl
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha1"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -15,8 +19,12 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,6 +32,32 @@ import (
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/clients"
 	"github.com/stretchr/testify/require"
 )
+
+func TestCertificatesWithoutLeaf(t *testing.T) {
+	leaf := &x509.Certificate{Raw: []byte("leaf")}
+	intermediate := &x509.Certificate{Raw: []byte("intermediate")}
+	root := &x509.Certificate{Raw: []byte("root")}
+
+	tests := []struct {
+		name  string
+		certs []*x509.Certificate
+		leaf  *x509.Certificate
+		want  []*x509.Certificate
+	}{
+		{name: "leaf first", certs: []*x509.Certificate{leaf, intermediate, root}, leaf: leaf, want: []*x509.Certificate{intermediate, root}},
+		{name: "leaf absent", certs: []*x509.Certificate{intermediate, root}, leaf: leaf, want: []*x509.Certificate{intermediate, root}},
+		{name: "nil leaf", certs: []*x509.Certificate{leaf, intermediate}, want: []*x509.Certificate{leaf, intermediate}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := certificatesWithoutLeaf(test.certs, test.leaf)
+			if !reflect.DeepEqual(test.want, got) {
+				t.Fatalf("expected chain %v, got %v", test.want, got)
+			}
+		})
+	}
+}
 
 func TestGetCipherSuites(t *testing.T) {
 	var ciphers []string
@@ -101,7 +135,7 @@ func TestSessionData(t *testing.T) {
 			Address:  "scanme.sh:443",
 			Protocol: prot,
 		}
-		resp, err := getResponse(context.TODO(), opts)
+		resp, err := getResponse(context.TODO(), opts, false)
 		if err != nil {
 			t.Fatalf("failed to get openssl response: %v", err)
 		}
@@ -209,6 +243,15 @@ func TestClientCertRequired(t *testing.T) {
 	}
 }
 
+func TestNewRejectsProxy(t *testing.T) {
+	if !IsAvailable() {
+		t.Skip("openssl binary not available")
+	}
+	client, err := New(&clients.Options{Proxy: "socks5://127.0.0.1:1080"})
+	require.Nil(t, client)
+	require.ErrorIs(t, err, ErrProxyNotSupported)
+}
+
 func TestGetOpenSSLOptsCiphers(t *testing.T) {
 	if len(AllCiphersNames) < 2 {
 		t.Skip("need at least 2 openssl ciphers")
@@ -245,6 +288,255 @@ func TestGetOpenSSLOptsCiphers(t *testing.T) {
 		_, err := client.getOpenSSLopts("example.com", "", "443", clients.ConnectOptions{})
 		require.NotNil(t, err)
 	})
+}
+
+func TestConnectWithOptionsVerifyServerCertificate(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, "OK")
+	}))
+	defer server.Close()
+
+	host, port, err := net.SplitHostPort(strings.TrimPrefix(server.URL, "https://"))
+	require.NoError(t, err)
+
+	caPath := filepath.Join(t.TempDir(), "ca.pem")
+	caPEM := pem.EncodeToMemory(&pem.Block{
+		Type:  "CERTIFICATE",
+		Bytes: server.Certificate().Raw,
+	})
+	require.NoError(t, os.WriteFile(caPath, caPEM, 0600))
+
+	t.Run("rejects untrusted certificate when verify-cert is enabled", func(t *testing.T) {
+		client, err := New(&clients.Options{
+			VerifyServerCertificate: true,
+			Timeout:                 5,
+		})
+		require.NoError(t, err)
+
+		resp, err := client.ConnectWithOptions(host, host, port, clients.ConnectOptions{SNI: "example.com"})
+		require.Error(t, err)
+		require.Nil(t, resp)
+	})
+
+	t.Run("accepts certificate trusted by custom CA when verify-cert is enabled", func(t *testing.T) {
+		client, err := New(&clients.Options{
+			VerifyServerCertificate: true,
+			CACertificate:           caPath,
+			Timeout:                 5,
+		})
+		require.NoError(t, err)
+
+		resp, err := client.ConnectWithOptions(host, host, port, clients.ConnectOptions{SNI: "example.com"})
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		require.True(t, resp.ProbeStatus)
+	})
+
+	t.Run("rejects mismatched hostname when verify-cert is enabled", func(t *testing.T) {
+		client, err := New(&clients.Options{
+			VerifyServerCertificate: true,
+			CACertificate:           caPath,
+			Timeout:                 5,
+		})
+		require.NoError(t, err)
+
+		resp, err := client.ConnectWithOptions(host, host, port, clients.ConnectOptions{SNI: "wrong.invalid"})
+		require.Error(t, err)
+		require.Nil(t, resp)
+	})
+
+	t.Run("allows untrusted certificate when verify-cert is disabled", func(t *testing.T) {
+		client, err := New(&clients.Options{
+			VerifyServerCertificate: false,
+			Timeout:                 5,
+		})
+		require.NoError(t, err)
+
+		resp, err := client.ConnectWithOptions(host, host, port, clients.ConnectOptions{SNI: "example.com"})
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		require.True(t, resp.ProbeStatus)
+	})
+
+	t.Run("fails fast when custom CA file cannot be read", func(t *testing.T) {
+		client, err := New(&clients.Options{
+			VerifyServerCertificate: true,
+			CACertificate:           filepath.Join(t.TempDir(), "missing-ca.pem"),
+			Timeout:                 5,
+		})
+		require.Error(t, err)
+		require.Nil(t, client)
+	})
+}
+
+// TLS chain output and verification must use certificates from the same handshake as the reported leaf.
+func TestTLSChainAndVerificationUseCertificatesFromSameHandshake(t *testing.T) {
+	newCert := func(tmpl, parent *x509.Certificate, parentKey *ecdsa.PrivateKey) (*x509.Certificate, *ecdsa.PrivateKey) {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		require.NoError(t, err)
+		tmpl.NotBefore = time.Now().Add(-time.Hour)
+		tmpl.NotAfter = time.Now().Add(time.Hour)
+		if parent == nil {
+			parent, parentKey = tmpl, key
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, parent, &key.PublicKey, parentKey)
+		require.NoError(t, err)
+		cert, err := x509.ParseCertificate(der)
+		require.NoError(t, err)
+		return cert, key
+	}
+	newCA := func(serial int64, name string) *x509.Certificate {
+		return &x509.Certificate{
+			SerialNumber:          big.NewInt(serial),
+			Subject:               pkix.Name{CommonName: name},
+			IsCA:                  true,
+			BasicConstraintsValid: true,
+			KeyUsage:              x509.KeyUsageCertSign,
+		}
+	}
+	root, rootKey := newCert(newCA(1, "root"), nil, nil)
+	intermediate, intermediateKey := newCert(newCA(2, "intermediate"), root, rootKey)
+	leaf, leafKey := newCert(&x509.Certificate{
+		SerialNumber: big.NewInt(3),
+		DNSNames:     []string{"example.com"},
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}, intermediate, intermediateKey)
+
+	// The server rejects a second handshake for each test case.
+	var handshakes atomic.Int32
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+			if handshakes.Add(1) > 1 {
+				return nil, errors.New("handshake refused")
+			}
+			return &tls.Certificate{Certificate: [][]byte{leaf.Raw, intermediate.Raw}, PrivateKey: leafKey}, nil
+		},
+	})
+	require.NoError(t, err)
+	defer func() { _ = listener.Close() }()
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				_, _ = io.Copy(io.Discard, conn)
+			}()
+		}
+	}()
+
+	caPath := filepath.Join(t.TempDir(), "ca.pem")
+	require.NoError(t, os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw}), 0600))
+	host, port, err := net.SplitHostPort(listener.Addr().String())
+	require.NoError(t, err)
+	client, err := New(&clients.Options{TLSChain: true, Timeout: 5})
+	require.NoError(t, err)
+
+	resp, err := client.ConnectWithOptions(host, host, port, clients.ConnectOptions{SNI: "example.com"})
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	require.Equal(t, "example.com", resp.SubjectAN[0])
+	require.Len(t, resp.Chain, 1)
+	require.Equal(t, "intermediate", resp.Chain[0].SubjectCN)
+	require.Equal(t, int32(1), handshakes.Load())
+
+	handshakes.Store(0)
+	verifyClient, err := New(&clients.Options{VerifyServerCertificate: true, CACertificate: caPath, Timeout: 5})
+	require.NoError(t, err)
+	verifiedResponse, err := verifyClient.ConnectWithOptions(host, host, port, clients.ConnectOptions{SNI: "example.com"})
+	require.NoError(t, err)
+	require.NotNil(t, verifiedResponse)
+	require.Equal(t, "example.com", verifiedResponse.SubjectAN[0])
+	require.Empty(t, verifiedResponse.Chain)
+	require.Equal(t, int32(1), handshakes.Load())
+}
+
+// The untrusted check looks at the chain without the server certificate, as
+// ctls and ztls do, so a self-signed leaf alone does not set it.
+func TestSelfSignedCALeafIsNotUntrustedWhenChainOutputOmitsLeaf(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	certTemplate := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "example.com"},
+		DNSNames:              []string{"example.com"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+	}
+	certDER, err := x509.CreateCertificate(rand.Reader, certTemplate, certTemplate, &key.PublicKey, key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(certDER)
+	require.NoError(t, err)
+
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		Certificates: []tls.Certificate{{Certificate: [][]byte{cert.Raw}, PrivateKey: key}},
+		MinVersion:   tls.VersionTLS12,
+		MaxVersion:   tls.VersionTLS12,
+	})
+	require.NoError(t, err)
+	defer func() { _ = listener.Close() }()
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				_, _ = io.Copy(io.Discard, conn)
+			}()
+		}
+	}()
+
+	caPath := filepath.Join(t.TempDir(), "ca.pem")
+	require.NoError(t, os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}), 0600))
+	host, port, err := net.SplitHostPort(listener.Addr().String())
+	require.NoError(t, err)
+	client, err := New(&clients.Options{
+		VerifyServerCertificate: true,
+		TLSChain:                true,
+		CACertificate:           caPath,
+		Timeout:                 5,
+	})
+	require.NoError(t, err)
+
+	response, err := client.ConnectWithOptions(host, host, port, clients.ConnectOptions{SNI: "example.com"})
+	require.NoError(t, err)
+	require.NotNil(t, response)
+	require.Equal(t, "example.com", response.SubjectCN)
+	require.Empty(t, response.Chain)
+	require.False(t, response.Untrusted)
+}
+
+func TestParseCertificatesWithInvalidChainCert(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	certTemplate := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "example.com"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+	}
+	certDER, err := x509.CreateCertificate(rand.Reader, certTemplate, certTemplate, &key.PublicKey, key)
+	require.NoError(t, err)
+
+	output := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER})) +
+		string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("invalid intermediate")}))
+
+	certs, err := parseCertificatesWithInvalidChainCerts(output)
+	require.NoError(t, err)
+	require.Len(t, certs, 1)
+	require.Equal(t, certDER, certs[0].Raw)
+
+	_, err = parseCertificates(output)
+	require.Error(t, err)
 }
 
 func TestMain(m *testing.M) {
@@ -388,4 +680,40 @@ func TestUntrustedExcludesLeafCertificate(t *testing.T) {
 
 		require.True(t, response.Untrusted)
 	})
+}
+
+// Without -tc or certificate verification the chain comes from a second
+// s_client run. A server that rotates certificates between the two handshakes
+// answers that run with another leaf, which is still the server's own
+// certificate and must not be judged as a chain CA.
+func TestUntrustedExcludesLeafOfChainHandshake(t *testing.T) {
+	root, rootKey := issueCert(t, "Local Test Root CA", true, nil, nil)
+	first, firstKey := issueCert(t, "first.localhost", false, root, rootKey)
+	second, secondKey := issueCert(t, "second.localhost", true, nil, nil)
+
+	var handshakes atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, "OK")
+	}))
+	server.TLS = &tls.Config{GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+		if handshakes.Add(1) == 1 {
+			return &tls.Certificate{PrivateKey: firstKey, Certificate: [][]byte{first.Raw}}, nil
+		}
+		return &tls.Certificate{PrivateKey: secondKey, Certificate: [][]byte{second.Raw}}, nil
+	}}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	host, port, err := net.SplitHostPort(strings.TrimPrefix(server.URL, "https://"))
+	require.NoError(t, err)
+
+	options := &clients.Options{}
+	options.Fastdialer, err = fastdialer.NewDialer(fastdialer.DefaultOptions)
+	require.NoError(t, err)
+	client := &Client{dialer: options.Fastdialer, options: options}
+	response, err := client.ConnectWithOptions(host, host, port, clients.ConnectOptions{SNI: "localhost"})
+	require.NoError(t, err)
+
+	require.Equal(t, "first.localhost", response.SubjectCN)
+	require.EqualValues(t, 2, handshakes.Load())
+	require.False(t, response.Untrusted)
 }

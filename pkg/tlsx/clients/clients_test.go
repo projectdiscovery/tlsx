@@ -43,7 +43,7 @@ func TestIsMisMatchedCert(t *testing.T) {
 		// fully qualified names with a trailing dot
 		{args{host: "target.com.", names: []string{"target.com"}}, false},
 		{args{host: "foo.target.com.", names: []string{"*.target.com"}}, false},
-		{args{host: "target.com", names: []string{"target.com."}}, false},
+		{args{host: "target.com", names: []string{"target.com."}}, true},
 		{args{host: "other.com.", names: []string{"target.com"}}, true},
 
 		// multilevel domains

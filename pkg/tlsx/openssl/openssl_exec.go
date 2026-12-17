@@ -68,7 +68,7 @@ func getCiphers() ([]string, error) {
 }
 
 // read openssl s_client response
-func getResponse(ctx context.Context, opts *Options) (*Response, errorutils.Error) { //nolint
+func getResponse(ctx context.Context, opts *Options, allowInvalidChainCerts bool) (*Response, errorutils.Error) { //nolint
 	args, errx := opts.Args()
 	if errx != nil {
 		return nil, errorutils.NewWithErr(errx).WithTag(PkgTag).Msgf("failed to create cmd from args got %v", *opts) //nolint
@@ -87,7 +87,11 @@ func getResponse(ctx context.Context, opts *Options) (*Response, errorutils.Erro
 	// openssl s_client returns lot of data however most of
 	// it can be obtained from parse Certificate
 	if !opts.SkipCertParse {
-		response.AllCerts, errParseCertificates = parseCertificates(result.Stdout)
+		if allowInvalidChainCerts {
+			response.AllCerts, errParseCertificates = parseCertificatesWithInvalidChainCerts(result.Stdout)
+		} else {
+			response.AllCerts, errParseCertificates = parseCertificates(result.Stdout)
+		}
 	}
 	// Parse Session Data
 	response.Session, errParseSessionData = readSessionData(result.Stdout)
@@ -148,6 +152,14 @@ readline:
 
 // parseCertificate dumped by openssl
 func parseCertificates(data string) ([]*x509.Certificate, error) {
+	return parseCertificatesWithPolicy(data, false)
+}
+
+func parseCertificatesWithInvalidChainCerts(data string) ([]*x509.Certificate, error) {
+	return parseCertificatesWithPolicy(data, true)
+}
+
+func parseCertificatesWithPolicy(data string, allowInvalidChainCerts bool) ([]*x509.Certificate, error) {
 	var certBuff bytes.Buffer
 	certArr := []*x509.Certificate{}
 	certReader := bufio.NewReader(strings.NewReader(data))
@@ -171,6 +183,10 @@ readline:
 		inFlight = false
 		xcert, certerr := getx509Certificate(certBuff.Bytes())
 		if certerr != nil {
+			if allowInvalidChainCerts && len(certArr) > 0 {
+				certBuff.Reset()
+				goto readline
+			}
 			return nil, errorutils.NewWithErr(certerr).WithTag(PkgTag).Msgf("failed to parse x509 certificate from PEM data of openssl") //nolint
 		}
 		certArr = append(certArr, xcert)
