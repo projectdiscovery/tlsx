@@ -96,3 +96,15 @@ func TestConnectStartTLSOpenSSL(t *testing.T) {
 	require.Equal(t, "smtp", resp.StartTLS)
 	require.Equal(t, starttlstest.CommonName, resp.SubjectCN)
 }
+
+// Library callers skip the runner, so New has to hand the dialer the same
+// normalized value and refuse an unknown one before any target is dialed.
+func TestNewNormalizesStartTLS(t *testing.T) {
+	options := &clients.Options{StartTLS: " SMTP "}
+	_, err := tlsx.New(options)
+	require.NoError(t, err)
+	require.Equal(t, string(starttls.SMTP), options.StartTLS)
+
+	_, err = tlsx.New(&clients.Options{StartTLS: "ldaps"})
+	require.ErrorContains(t, err, "unsupported protocol")
+}

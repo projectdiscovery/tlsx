@@ -9,6 +9,7 @@ import (
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/clients"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/jarm"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/openssl"
+	"github.com/projectdiscovery/tlsx/pkg/tlsx/starttls"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/tls"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/ztls"
 	"github.com/projectdiscovery/utils/errkit"
@@ -34,6 +35,13 @@ func New(options *clients.Options) (*Service, error) {
 	// mode could silently fall back to an unrestricted handshake
 	if len(options.TLSGroups) > 0 && options.ScanMode != "ctls" && options.ScanMode != "" {
 		return nil, errkit.Newf("tls-groups is only supported with ctls scan mode, got %v", options.ScanMode)
+	}
+	if options.StartTLS != "" {
+		protocol, err := starttls.Parse(options.StartTLS)
+		if err != nil {
+			return nil, err
+		}
+		options.StartTLS = string(protocol)
 	}
 
 	service := &Service{
