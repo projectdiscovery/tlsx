@@ -41,7 +41,9 @@ func New(options *clients.Options) (*Service, error) {
 		if err != nil {
 			return nil, err
 		}
-		options.StartTLS = string(protocol)
+		if normalized := string(protocol); options.StartTLS != normalized {
+			options.StartTLS = normalized
+		}
 	}
 
 	service := &Service{

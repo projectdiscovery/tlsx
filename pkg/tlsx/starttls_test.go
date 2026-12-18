@@ -108,3 +108,27 @@ func TestNewNormalizesStartTLS(t *testing.T) {
 	_, err = tlsx.New(&clients.Options{StartTLS: "ldaps"})
 	require.ErrorContains(t, err, "unsupported protocol")
 }
+
+// The runner normalizes the protocol once before it starts its workers, so
+// concurrent calls to New on the shared options must only read the field.
+func TestNewConcurrentNormalizedStartTLS(t *testing.T) {
+	dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+	require.NoError(t, err)
+	t.Cleanup(dialer.Close)
+	options := &clients.Options{ScanMode: "ctls", StartTLS: "smtp", Fastdialer: dialer}
+
+	start := make(chan struct{})
+	errs := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		go func() {
+			<-start
+			_, err := tlsx.New(options)
+			errs <- err
+		}()
+	}
+	close(start)
+	for i := 0; i < 8; i++ {
+		require.NoError(t, <-errs)
+	}
+	require.Equal(t, string(starttls.SMTP), options.StartTLS)
+}
