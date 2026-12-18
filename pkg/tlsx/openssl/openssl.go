@@ -91,10 +91,10 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 	if err != nil {
 		return nil, err
 	}
-	// Verification and chain output need the leaf and its intermediates from the same handshake.
-	opensslOpts.CertChain = c.options.VerifyServerCertificate || c.options.TLSChain
+	// Fetch the certificate chain in the same handshake used for the session data.
+	opensslOpts.CertChain = true
 	// Here _ contains handshake errors and other errors returned by openssl
-	resp, errx := getResponse(ctx, opensslOpts, c.options.TLSChain && !c.options.VerifyServerCertificate)
+	resp, errx := getResponse(ctx, opensslOpts, !c.options.VerifyServerCertificate)
 	if errx != nil {
 		return nil, errx.Msgf("failed to response from openssl").WithTag(PkgTag) //nolint
 	}
@@ -118,20 +118,8 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 		ServerName:          opensslOpts.ServerName,
 		ClientCertRequired:  &resp.ClientCertRequired,
 	}
-	// s_client lists the server's own certificate first, while ctls and ztls
-	// hand IsUntrustedCA the intermediates only (PeerCertificates[1:] and
-	// zcrypto's Certificates[1:]). The predicate asks whether the chain carries
-	// a self-signed CA that is not a known root, so a self-signed leaf must not
-	// count: -un has to answer the same on all three backends.
-	var chainCerts []*x509.Certificate
-	if opensslOpts.CertChain {
-		chainCerts = certificatesWithoutLeaf(deduplicateCertificates(resp.AllCerts), resp.AllCerts[0])
-	} else if certs := getCertChain(ctx, opensslOpts); len(certs) > 0 {
-		// This list comes from a second handshake, whose leaf can differ from
-		// resp.AllCerts[0] when the server rotates certificates, so drop it by
-		// position instead of by comparing it with the first handshake's leaf.
-		chainCerts = certs[1:]
-	}
+	certs := deduplicateCertificates(resp.AllCerts)
+	chainCerts := certificatesWithoutLeaf(certs, resp.AllCerts[0])
 	response.Untrusted = clients.IsUntrustedCA(chainCerts)
 
 	if c.options.TLSChain {
@@ -260,23 +248,7 @@ func (c *Client) getOpenSSLopts(hostname, ip, port string, options clients.Conne
 	return opensslOptions, nil
 }
 
-// getCertChain returns the certificates presented by the server in leaf-first order.
-func getCertChain(ctx context.Context, opts *Options) []*x509.Certificate {
-	responses := []*x509.Certificate{}
-	chainOpts := *opts
-	chainOpts.CertChain = true
-	args, _ := chainOpts.Args()
-	result, er := execOpenSSL(ctx, args)
-	if er != nil {
-		return responses
-	}
-	certs, err := parseCertificates(result.Stdout)
-	if err != nil {
-		return responses
-	}
-	return certs
-}
-
+// deduplicateCertificates drops nil and repeated certificates and keeps the server's order.
 func deduplicateCertificates(certs []*x509.Certificate) []*x509.Certificate {
 	unique := make([]*x509.Certificate, 0, len(certs))
 	for _, cert := range certs {
