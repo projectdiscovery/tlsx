@@ -451,6 +451,16 @@ func TestTLSChainAndVerificationUseCertificatesFromSameHandshake(t *testing.T) {
 	require.Equal(t, "example.com", verifiedResponse.SubjectAN[0])
 	require.Empty(t, verifiedResponse.Chain)
 	require.Equal(t, int32(1), handshakes.Load())
+
+	handshakes.Store(0)
+	defaultClient, err := New(&clients.Options{Timeout: 5})
+	require.NoError(t, err)
+	defaultResponse, err := defaultClient.ConnectWithOptions(host, host, port, clients.ConnectOptions{SNI: "example.com"})
+	require.NoError(t, err)
+	require.NotNil(t, defaultResponse)
+	require.Equal(t, "example.com", defaultResponse.SubjectAN[0])
+	require.Empty(t, defaultResponse.Chain)
+	require.Equal(t, int32(1), handshakes.Load())
 }
 
 // The untrusted check looks at the chain without the server certificate, as
@@ -682,10 +692,9 @@ func TestUntrustedExcludesLeafCertificate(t *testing.T) {
 	})
 }
 
-// Without -tc or certificate verification the chain comes from a second
-// s_client run. A server that rotates certificates between the two handshakes
-// answers that run with another leaf, which is still the server's own
-// certificate and must not be judged as a chain CA.
+// The chain and the leaf come from one handshake. A server that rotates
+// certificates is only contacted once, and the leaf it returns is still the
+// server's own certificate and must not be judged as a chain CA.
 func TestUntrustedExcludesLeafOfChainHandshake(t *testing.T) {
 	root, rootKey := issueCert(t, "Local Test Root CA", true, nil, nil)
 	first, firstKey := issueCert(t, "first.localhost", false, root, rootKey)
@@ -714,6 +723,6 @@ func TestUntrustedExcludesLeafOfChainHandshake(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Equal(t, "first.localhost", response.SubjectCN)
-	require.EqualValues(t, 2, handshakes.Load())
+	require.EqualValues(t, 1, handshakes.Load())
 	require.False(t, response.Untrusted)
 }
