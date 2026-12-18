@@ -40,7 +40,9 @@ func Convertx509toResponse(options *Options, hostname string, cert *x509.Certifi
 			SHA1:   SHA1Fingerprint(cert.Raw),
 			SHA256: SHA256Fingerprint(cert.Raw),
 		},
-		Serial: FormatToSerialNumber(cert.SerialNumber),
+		Serial:             FormatToSerialNumber(cert.SerialNumber),
+		PublicKeyAlgorithm: AlgorithmName(cert.PublicKeyAlgorithm),
+		PublicKeyBits:      PublicKeyBits(cert.PublicKey),
 	}
 	response.IssuerDN = ParseASN1DNSequenceWithZpkixOrDefault(cert.RawIssuer, cert.Issuer.String())
 	response.SubjectDN = ParseASN1DNSequenceWithZpkixOrDefault(cert.RawSubject, cert.Subject.String())
@@ -145,11 +147,14 @@ func GetConn(ctx context.Context, hostname, ip, port string, inputOpts *Options)
 	if rawConn == nil {
 		return nil, errkit.Newf("could not connect to %s", address)
 	}
-	if inputOpts.Timeout == 0 {
-		inputOpts.Timeout = 5
+	// the options are shared by every scan worker, so the default is applied
+	// to a local value instead of being written back
+	timeout := inputOpts.Timeout
+	if timeout == 0 {
+		timeout = 5
 	}
 	// will set both read and write deadline
-	err = rawConn.SetDeadline(time.Now().Add(time.Duration(inputOpts.Timeout) * time.Second))
+	err = rawConn.SetDeadline(time.Now().Add(time.Duration(timeout) * time.Second))
 	return rawConn, err
 }
 

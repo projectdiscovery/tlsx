@@ -105,6 +105,15 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 	return sliceutil.Dedupe(ciphersFound), nil
 }
 
+// EnumerateGroups enumerates key exchange groups with ctls, the only engine
+// that can restrict the groups it offers.
+func (c *Client) EnumerateGroups(hostname, ip, port string, options clients.ConnectOptions) ([]string, error) {
+	if c.tlsClient == nil {
+		return nil, errkit.New("ctls client not available for group enumeration")
+	}
+	return c.tlsClient.EnumerateGroups(hostname, ip, port, options)
+}
+
 // SupportedTLSVersions returns the list of supported tls versions by all engines
 func (c *Client) SupportedTLSVersions() ([]string, error) {
 	return supportedTlsVersions, nil

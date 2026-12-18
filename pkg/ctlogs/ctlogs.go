@@ -65,13 +65,25 @@ func New(optFns ...ServiceOption) (*CTLogsService, error) {
 	return svc, nil
 }
 
+var logListURL = "https://www.gstatic.com/ct/log_list/v3/log_list.json"
+
 // initializeSources fetches and initializes CT log sources from the official Google log list
 func (service *CTLogsService) initializeSources() error {
 	gologger.Info().Msg("Fetching CT log list from Google...")
 
-	resp, err := http.Get("https://www.gstatic.com/ct/log_list/v3/log_list.json")
+	listCtx, listCancel := context.WithTimeout(service.ctx, 30*time.Second)
+	defer listCancel()
+	req, err := http.NewRequestWithContext(listCtx, http.MethodGet, logListURL, nil)
+	if err != nil {
+		return fmt.Errorf("failed to build CT log list request: %w", err)
+	}
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("failed to fetch CT log list: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		_ = resp.Body.Close()
+		return fmt.Errorf("failed to fetch CT log list: unexpected status %d", resp.StatusCode)
 	}
 	defer func() {
 		if err := resp.Body.Close(); err != nil {
@@ -128,7 +140,11 @@ func (service *CTLogsService) initializeSources() error {
 		gologger.Warning().Msg("Initialization timeout reached, continuing with available logs")
 	}
 
-	gologger.Info().Msgf("Initialized %d CT log sources", logCount)
+	// Late goroutines must not append after this point: they check ctx under mu.
+	mu.Lock()
+	count := logCount
+	mu.Unlock()
+	gologger.Info().Msgf("Initialized %d CT log sources", count)
 	return nil
 }
 
@@ -145,9 +161,12 @@ func (service *CTLogsService) processLogSource(ctx context.Context, logInfo CTLo
 	}
 
 	mu.Lock()
+	defer mu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
 	service.sources = append(service.sources, source)
 	*logCount++
-	mu.Unlock()
 }
 
 // initLogSource sets up a CTLogSource for the given logInfo respecting the
@@ -174,8 +193,7 @@ func (service *CTLogsService) initLogSource(ctx context.Context, logInfo CTLogIn
 	case StartBeginning:
 		startSize = 0
 	case StartCustom:
-		sourceID := FormatSourceID(logInfo.Description)
-		if idx, ok := service.options.CustomStartIndices[sourceID]; ok {
+		if idx, ok := customStartIndex(service.options.CustomStartIndices, logInfo); ok {
 			startSize = idx
 		} else {
 			startSize = 0
@@ -197,6 +215,19 @@ func (service *CTLogsService) initLogSource(ctx context.Context, logInfo CTLogIn
 		WindowSize: 1000,         // Process entries in chunks of 1000
 	}
 	return source, nil
+}
+
+// customStartIndex looks up the start index configured for a log, keyed by
+// either its source ID or its URL.
+func customStartIndex(indices map[string]uint64, logInfo CTLogInfo) (uint64, bool) {
+	sourceID := FormatSourceID(logInfo.Description)
+	logURL := strings.TrimSuffix(logInfo.URL, "/")
+	for key, idx := range indices {
+		if FormatSourceID(key) == sourceID || strings.EqualFold(strings.TrimSuffix(key, "/"), logURL) {
+			return idx, true
+		}
+	}
+	return 0, false
 }
 
 // Start begins streaming from all CT log sources
@@ -273,6 +304,16 @@ func (service *CTLogsService) fetchNewEntries(source *CTLogSource) error {
 	if err != nil {
 		return fmt.Errorf("failed to get entries: %w", err)
 	}
+
+	// a log may return fewer entries than requested (RFC 6962), so only move
+	// forward by what we actually got; an empty page is retried next poll
+	if len(entries) == 0 {
+		return nil
+	}
+	if uint64(len(entries)) > end-start {
+		entries = entries[:end-start]
+	}
+	end = start + uint64(len(entries))
 
 	if service.options.Verbose {
 		lag := sth.TreeSize - start
@@ -419,6 +460,8 @@ func ConvertCertificateToResponseWithMeta(cert *x509.Certificate, sourceName str
 		Expired:            cert.NotAfter.Before(now),
 		SelfSigned:         clients.IsSelfSigned(cert.AuthorityKeyId, cert.SubjectKeyId, cert.DNSNames),
 		WildCardCert:       clients.IsWildCardCert(cert.DNSNames),
+		PublicKeyAlgorithm: clients.AlgorithmName(cert.PublicKeyAlgorithm),
+		PublicKeyBits:      clients.PublicKeyBits(cert.PublicKey),
 	}
 
 	// Add organization information

@@ -195,7 +195,6 @@ func Test_SelfSignedCert_processInputItem(t *testing.T) {
 	require.ElementsMatch(t, expected, got, "could not get correct taskInputs")
 }
 
-
 func Test_CTLogsModeValidation(t *testing.T) {
 	// Test that CT logs mode and input mode cannot be used together
 	// This validation is now done in the main package, so this test should be removed
@@ -501,6 +500,101 @@ func Test_InputIPv6_processInputItem(t *testing.T) {
 				got = append(got, task)
 			}
 			require.ElementsMatch(t, []taskInput{tt.expected}, got, "could not get correct taskInputs")
+		})
+	}
+}
+
+func Test_InputPathAndSpaces_processInputItem(t *testing.T) {
+	cases := map[string][]taskInput{
+		"example.com/":                    {{host: "example.com", port: "443"}},
+		"example.com/login?next=/":        {{host: "example.com", port: "443"}},
+		"example.com:8443/path":           {{host: "example.com", port: "8443"}},
+		" example.com ":                   {{host: "example.com", port: "443"}},
+		"https://example.com:8443/a#frag": {{host: "example.com", port: "8443"}},
+		"http://":                         nil,
+		"http://[bad":                     nil,
+	}
+	for input, expected := range cases {
+		runner := &Runner{options: &clients.Options{Ports: []string{"443"}}}
+		inputs := make(chan taskInput, 4)
+		runner.processInputItem(input, inputs)
+		close(inputs)
+		var got []taskInput
+		for task := range inputs {
+			got = append(got, task)
+		}
+		require.ElementsMatch(t, expected, got, input)
+	}
+}
+
+func Test_InputPaddedCIDR_processInputItem(t *testing.T) {
+	runner := &Runner{options: &clients.Options{Ports: []string{"443"}}}
+	inputs := make(chan taskInput)
+	go func() {
+		defer close(inputs)
+		runner.processInputItem(" 10.0.0.0/30 ", inputs)
+	}()
+	var got []taskInput
+	for task := range inputs {
+		got = append(got, task)
+	}
+	expected := []taskInput{{host: "10.0.0.0", port: "443"}, {host: "10.0.0.1", port: "443"}, {host: "10.0.0.2", port: "443"}, {host: "10.0.0.3", port: "443"}}
+	require.ElementsMatch(t, expected, got)
+}
+
+func TestValidateOptionsRejectsInvalidPorts(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		ports   []string
+		wantErr bool
+	}{
+		{"default", nil, false},
+		{"single", []string{"443"}, false},
+		{"multiple", []string{"443", "8443", "1", "65535"}, false},
+		{"zero", []string{"0"}, true},
+		{"too large", []string{"65536"}, true},
+		{"not a number", []string{"abc"}, true},
+		{"range not supported", []string{"443-8443"}, true},
+		{"empty entry", []string{""}, true},
+		{"negative", []string{"-1"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			options := &clients.Options{Inputs: []string{"example.com"}, Ports: tc.ports}
+			runner := &Runner{options: options}
+			runner.hasStdinSet = true
+			runner.hasStdin = false
+			err := runner.validateOptions()
+			if tc.wantErr && err == nil {
+				t.Fatalf("expected an error for ports %v", tc.ports)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("unexpected error for ports %v: %v", tc.ports, err)
+			}
+		})
+	}
+}
+
+func TestValidateOptionsRejectsInvalidIPVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		v       []string
+		wantErr bool
+	}{
+		{"default", nil, false},
+		{"4", []string{"4"}, false},
+		{"both", []string{"4", "6"}, false},
+		{"bogus", []string{"5"}, true},
+		{"word", []string{"ipv4"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			options := &clients.Options{Inputs: []string{"example.com"}}
+			options.IPVersion = tc.v
+			runner := &Runner{options: options}
+			runner.hasStdinSet = true
+			err := runner.validateOptions()
+			if tc.wantErr != (err != nil) {
+				t.Fatalf("ip versions %v: err=%v wantErr=%v", tc.v, err, tc.wantErr)
+			}
 		})
 	}
 }

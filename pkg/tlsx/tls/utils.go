@@ -26,7 +26,7 @@ func init() {
 }
 
 // SupportedTLSGroups is the list of key exchange group names accepted by toTLSGroups
-var SupportedTLSGroups = []string{"X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "X25519", "CurveP256", "CurveP384", "CurveP521"}
+var SupportedTLSGroups = []string{"X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "MLKEM1024", "X25519", "CurveP256", "CurveP384", "CurveP521"}
 
 // toTLSGroups converts key exchange group names (matched case-insensitively)
 // to curve IDs, also returning the canonical group names.
@@ -59,6 +59,7 @@ var tlsGroups = map[string]tls.CurveID{
 	"X25519MLKEM768":     tls.X25519MLKEM768,
 	"SecP256r1MLKEM768":  tls.SecP256r1MLKEM768,
 	"SecP384r1MLKEM1024": tls.SecP384r1MLKEM1024,
+	"MLKEM1024":          tls.MLKEM1024,
 	"X25519":             tls.X25519,
 	"CurveP256":          tls.CurveP256,
 	"CurveP384":          tls.CurveP384,

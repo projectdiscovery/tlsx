@@ -82,6 +82,10 @@ func New(options *clients.Options) (*Client, error) {
 		options: options,
 	}
 
+	if len(options.ALPN) > 0 {
+		c.tlsConfig.NextProtos = append([]string(nil), options.ALPN...)
+	}
+
 	if len(options.Ciphers) > 0 {
 		if customCiphers, err := toZTLSCiphers(options.Ciphers); err != nil {
 			return nil, errorutil.NewWithTag("ztls", "could not get ztls ciphers").Wrap(err) //nolint
@@ -188,6 +192,7 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 		Port:          port,
 		TLSConnection: "ztls",
 		ServerName:    config.ServerName,
+		ALPN:          tlsConn.ConnectionState().NegotiatedProtocol,
 	}
 	if hl != nil {
 		if hl.ServerCertificates != nil {
@@ -257,15 +262,18 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 		return enumeratedCiphers, nil
 	}
 
-	// Internal validation to prevent deadlocks if options are not clamped elsewhere.
-	if c.options.Timeout <= 0 {
-		c.options.Timeout = 5
+	// Clamp locally instead of mutating c.options: scan workers share one
+	// *clients.Options, so writing defaults here would race between hosts.
+	timeout := c.options.Timeout
+	if timeout <= 0 {
+		timeout = 5
 	}
-	if c.options.CipherConcurrency <= 0 {
-		c.options.CipherConcurrency = 1
+	concurrency := c.options.CipherConcurrency
+	if concurrency <= 0 {
+		concurrency = 1
 	}
 
-	threads := c.options.CipherConcurrency
+	threads := concurrency
 	if len(toEnumerate) < threads {
 		threads = len(toEnumerate)
 	}
@@ -300,7 +308,7 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 		ciphersCh = make(chan string)
 	)
 	enumerate := func(v string) {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(c.options.Timeout)*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Second)
 		defer cancel()
 
 		baseConn, err := pool.Acquire(ctx)
@@ -377,18 +385,18 @@ func (c *Client) getConfig(hostname, ip, port string, options clients.ConnectOpt
 		return nil, errorutil.NewWithTag("ztls", "cipher enum with version %v not implemented", options.VersionTLS) //nolint
 	}
 
-	config := c.tlsConfig
+	// Work on a copy: the per-call settings below must not leak into the
+	// client's shared config, which other connections read concurrently.
+	config := c.tlsConfig.Clone()
 	if config.ServerName == "" {
-		cfg := config.Clone()
 		if options.SNI != "" {
-			cfg.ServerName = options.SNI
+			config.ServerName = options.SNI
 		} else if iputil.IsIP(hostname) && c.options.RandomForEmptyServerName {
 			// using a random sni will return the default server certificate
-			cfg.ServerName = xid.New().String()
+			config.ServerName = xid.New().String()
 		} else {
-			cfg.ServerName = hostname
+			config.ServerName = hostname
 		}
-		config = cfg
 	}
 
 	if options.VersionTLS != "" {
@@ -405,7 +413,7 @@ func (c *Client) getConfig(hostname, ip, port string, options clients.ConnectOpt
 		if err != nil {
 			return nil, errorutil.NewWithTag("ztls", "could not get tls ciphers").Wrap(err) //nolint
 		}
-		c.tlsConfig.CipherSuites = customCiphers
+		config.CipherSuites = customCiphers
 	}
 	return config, nil
 }

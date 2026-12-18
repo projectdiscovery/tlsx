@@ -60,10 +60,13 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 
 	// timeout cannot be zero(If GOOS==windows it should be on average 3)
 	// this timeout will be used by os.exec context
-	if c.options.Timeout < 3 {
-		c.options.Timeout = 3
+	// Clamp locally: scan workers share one *clients.Options, so writing
+	// the default back would race between hosts.
+	timeout := c.options.Timeout
+	if timeout < 3 {
+		timeout = 3
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(c.options.Timeout)*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Second)
 	defer cancel()
 
 	// validate dialer before using
@@ -121,14 +124,21 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 		ServerName:          opensslOpts.ServerName,
 		ClientCertRequired:  &resp.ClientCertRequired,
 	}
-	var certs []*x509.Certificate
+	// s_client lists the server's own certificate first, while ctls and ztls
+	// hand IsUntrustedCA the intermediates only (PeerCertificates[1:] and
+	// zcrypto's Certificates[1:]). The predicate asks whether the chain carries
+	// a self-signed CA that is not a known root, so a self-signed leaf must not
+	// count: -un has to answer the same on all three backends.
+	var chainCerts []*x509.Certificate
 	if opensslOpts.CertChain || opensslOpts.Trace {
-		certs = deduplicateCertificates(resp.AllCerts)
-	} else {
-		certs = getCertChain(ctx, opensslOpts, !c.options.VerifyServerCertificate)
+		chainCerts = certificatesWithoutLeaf(deduplicateCertificates(resp.AllCerts), resp.AllCerts[0])
+	} else if certs := getCertChain(ctx, opensslOpts, !c.options.VerifyServerCertificate); len(certs) > 0 {
+		// This list comes from a second handshake, whose leaf can differ from
+		// resp.AllCerts[0] when the server rotates certificates, so drop it by
+		// position instead of by comparing it with the first handshake's leaf.
+		chainCerts = certs[1:]
 	}
-	chainCerts := certificatesWithoutLeaf(certs, resp.AllCerts[0])
-	response.Untrusted = clients.IsUntrustedCA(certs)
+	response.Untrusted = clients.IsUntrustedCA(chainCerts)
 
 	if c.options.TLSChain {
 		responses := []*clients.CertificateResponse{}
@@ -169,6 +179,13 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 	opensslOpts.SkipCertParse = true
 	gologger.Debug().Label(PkgTag).Msgf("Starting cipher enumeration with %v ciphers in %v", len(toEnumerate), options.VersionTLS)
 
+	// Same floor as ConnectWithOptions; a zero timeout would expire every
+	// probe context instantly.
+	timeout := c.options.Timeout
+	if timeout < 3 {
+		timeout = 3
+	}
+
 	for _, v := range toEnumerate {
 		func() {
 			if opensslOpts.Protocol == TLSv1_3 {
@@ -178,7 +195,7 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 			}
 			stats.IncrementOpensslTLSConnections()
 
-			ctx, cancel := context.WithTimeout(context.TODO(), time.Duration(c.options.Timeout)*time.Second)
+			ctx, cancel := context.WithTimeout(context.TODO(), time.Duration(timeout)*time.Second)
 			defer cancel()
 
 			if resp, errx := getResponse(ctx, opensslOpts, false); errx == nil && resp.Session.Cipher != "0000" {

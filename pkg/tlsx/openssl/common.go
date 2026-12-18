@@ -2,6 +2,7 @@ package openssl
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -64,13 +65,17 @@ func init() {
 // fetch openssl version
 func openSSLSetup() errorutils.Error { //nolint
 	traceSupported = false
+	// run the version probe without exporting OPENSSL_CONF: the generated
+	// config is OpenSSL-only and LibreSSL fails to load it
+	IsLibreSSL = true
 	result, err := execOpenSSL(context.TODO(), []string{"version"})
+	IsLibreSSL = false
 	if err != nil {
 		return errorutils.NewWithErr(err).WithTag("openssl").Msgf("%s", result.Stderr) //nolint
 	}
 	arr := strings.Fields(result.Stdout)
 	if len(arr) < 2 {
-		return errorutils.NewWithTag("openssl", "failed to parse openssl version got %v", result.Stdout) //nolint
+		return errorutils.NewWithTag("openssl", fmt.Sprintf("failed to parse openssl version got %q", result.Stdout)) //nolint
 	}
 	IsLibreSSL = arr[0] == "LibreSSL"
 	// else assume given is openssl

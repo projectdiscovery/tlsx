@@ -76,6 +76,8 @@ func readFlags(args ...string) error {
 		flagSet.BoolVar(&options.CN, "cn", false, "display subject common names"),
 		flagSet.BoolVar(&options.SO, "so", false, "display subject organization name"),
 		flagSet.BoolVarP(&options.TLSVersion, "tls-version", "tv", false, "display used tls version"),
+		flagSet.BoolVarP(&options.NegotiatedProtocol, "negotiated-protocol", "np", false, "display the application protocol negotiated with ALPN"),
+		flagSet.BoolVarP(&options.PostQuantum, "post-quantum", "pq", false, "display post-quantum readiness of the key exchange and certificate (pq, hybrid, classical)"),
 		flagSet.BoolVar(&options.Cipher, "cipher", false, "display used cipher"),
 		flagSet.StringVar(&options.Hash, "hash", "", "display certificate fingerprint hashes (md5,sha1,sha256)"),
 		flagSet.BoolVar(&options.Jarm, "jarm", false, "display jarm fingerprint hash"),
@@ -85,6 +87,7 @@ func readFlags(args ...string) error {
 		flagSet.BoolVarP(&options.ProbeStatus, "probe-status", "tps", false, "display tls probe status"),
 		flagSet.BoolVarP(&options.TlsVersionsEnum, "version-enum", "ve", false, "enumerate and display supported tls versions"),
 		flagSet.BoolVarP(&options.TlsCiphersEnum, "cipher-enum", "ce", false, "enumerate and display supported cipher"),
+		flagSet.BoolVarP(&options.TlsGroupsEnum, "group-enum", "ge", false, "enumerate and display supported key exchange groups (ctls, auto scan mode)"),
 		flagSet.EnumSliceVarP(&options.TLsCipherLevel, "cipher-type", "ct", []goflags.EnumVariable{goflags.EnumVariable(0)}, "ciphers types to enumerate. possible values: all/secure/insecure/weak (comma-separated)", goflags.AllowdTypes{
 			"all":      goflags.EnumVariable(clients.All),
 			"weak":     goflags.EnumVariable(clients.Weak),
@@ -116,6 +119,7 @@ func readFlags(args ...string) error {
 		flagSet.StringVarP(&options.CACertificate, "cacert", "cc", "", "client certificate authority file"),
 		flagSet.StringSliceVarP(&options.Ciphers, "cipher-input", "ci", nil, "ciphers to use with tls connection", goflags.FileCommaSeparatedStringSliceOptions),
 		flagSet.StringSliceVarP(&options.TLSGroups, "tls-groups", "tg", nil, "key exchange groups to offer, ctls scan mode only ("+strings.Join(tls.SupportedTLSGroups, ",")+")", goflags.FileCommaSeparatedStringSliceOptions),
+		flagSet.StringSliceVar(&options.ALPN, "alpn", nil, "application protocols to offer with ALPN, ctls and ztls scan modes (e.g. h2,http/1.1)", goflags.FileCommaSeparatedStringSliceOptions),
 		flagSet.StringSliceVar(&options.ServerName, "sni", nil, "tls sni hostname to use", goflags.FileCommaSeparatedStringSliceOptions),
 		flagSet.BoolVarP(&options.RandomForEmptyServerName, "random-sni", "rs", false, "use random sni when empty"),
 		flagSet.BoolVarP(&options.ReversePtrSNI, "rev-ptr-sni", "rps", false, "perform reverse PTR to retrieve SNI from IP"),
@@ -201,9 +205,12 @@ func readFlags(args ...string) error {
 		}
 	}
 
-	// Validated after the config file is merged so that -hash values coming
-	// from -config are checked as well.
+	// Validated after the config file is merged so that -hash, -min-version,
+	// and -max-version coming from -config are checked as well.
 	if err := validateHashFlag(options.Hash); err != nil {
+		return err
+	}
+	if err := validateTLSVersionFlag(options.MinVersion, options.MaxVersion); err != nil {
 		return err
 	}
 	return nil
@@ -215,6 +222,40 @@ func init() {
 	if os.Getenv("DEBUG") != "" {
 		errkit.EnableTrace = true
 	}
+}
+
+// supportedTLSVersions lists the values -min-version and -max-version accept,
+// ordered from oldest to newest so a min/max pair can be compared.
+var supportedTLSVersions = []string{"ssl30", "tls10", "tls11", "tls12", "tls13"}
+
+// validateTLSVersionFlag rejects unknown -min-version/-max-version values and a
+// minimum above the maximum. Unknown values used to fail per host deep in the
+// connect path, where the error was swallowed as a failed probe, so a typo made
+// the whole scan silently return nothing.
+func validateTLSVersionFlag(minVersion, maxVersion string) error {
+	indexOf := func(version string) int {
+		for i, supported := range supportedTLSVersions {
+			if supported == version {
+				return i
+			}
+		}
+		return -1
+	}
+	minIndex, maxIndex := -1, -1
+	if minVersion != "" {
+		if minIndex = indexOf(minVersion); minIndex < 0 {
+			return errkit.Newf("min-version: unsupported version %q (supported: %s)", minVersion, strings.Join(supportedTLSVersions, ","))
+		}
+	}
+	if maxVersion != "" {
+		if maxIndex = indexOf(maxVersion); maxIndex < 0 {
+			return errkit.Newf("max-version: unsupported version %q (supported: %s)", maxVersion, strings.Join(supportedTLSVersions, ","))
+		}
+	}
+	if minIndex >= 0 && maxIndex >= 0 && minIndex > maxIndex {
+		return errkit.Newf("min-version %q is newer than max-version %q", minVersion, maxVersion)
+	}
+	return nil
 }
 
 // supportedHashAlgorithms lists the certificate hashes that -hash can print.

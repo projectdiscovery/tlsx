@@ -5,6 +5,8 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha1"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -22,10 +24,12 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/clients"
 	"github.com/stretchr/testify/require"
 )
@@ -614,7 +618,9 @@ func TestTLSChainAndVerificationUseCertificatesFromSameHandshake(t *testing.T) {
 	require.Equal(t, int32(1), handshakes.Load())
 }
 
-func TestSelfSignedCALeafIsUntrustedWhenChainOutputOmitsLeaf(t *testing.T) {
+// The untrusted check looks at the chain without the server certificate, as
+// ctls and ztls do, so a self-signed leaf alone does not set it.
+func TestSelfSignedCALeafIsNotUntrustedWhenChainOutputOmitsLeaf(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	certTemplate := &x509.Certificate{
@@ -670,7 +676,7 @@ func TestSelfSignedCALeafIsUntrustedWhenChainOutputOmitsLeaf(t *testing.T) {
 	require.NotNil(t, response)
 	require.Equal(t, "example.com", response.SubjectCN)
 	require.Empty(t, response.Chain)
-	require.True(t, response.Untrusted)
+	require.False(t, response.Untrusted)
 }
 
 func TestParseCertificatesWithInvalidChainCert(t *testing.T) {
@@ -862,7 +868,7 @@ func TestTLS13TraceAllowsInvalidAuxiliaryCertificate(t *testing.T) {
 			require.Equal(t, "example.com", response.SubjectCN)
 			require.Equal(t, "tls13", response.Version)
 			require.True(t, strings.HasPrefix(response.Cipher, "TLS_"), "unexpected TLS 1.3 cipher %q", response.Cipher)
-			require.True(t, response.Untrusted)
+			require.False(t, response.Untrusted)
 		})
 	}
 }
@@ -873,4 +879,175 @@ func TestMain(m *testing.M) {
 	} else {
 		m.Run()
 	}
+}
+
+// Scan workers share one *clients.Options, so ConnectWithOptions must not
+// mutate that struct. EnumerateCiphers must also not depend on a previous
+// ConnectWithOptions call having clamped the shared Timeout for it.
+func TestSharedOptionsAreNotMutated(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer listener.Close() //nolint:errcheck
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	_, port, err := net.SplitHostPort(listener.Addr().String())
+	require.NoError(t, err)
+
+	options := &clients.Options{}
+	options.Fastdialer, err = fastdialer.NewDialer(fastdialer.DefaultOptions)
+	require.NoError(t, err)
+	c := &Client{dialer: options.Fastdialer, options: options}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = c.ConnectWithOptions("127.0.0.1", "127.0.0.1", port, clients.ConnectOptions{})
+		}()
+	}
+	wg.Wait()
+
+	require.Zero(t, options.Timeout, "ConnectWithOptions must not mutate the caller's options")
+}
+
+// issueCert returns a certificate and key for cn. A nil parent produces a
+// self-signed CA, the shape `openssl req -x509` writes by default; otherwise
+// the certificate is a non-CA leaf issued by parent.
+func issueCert(t *testing.T, cn string, isCA bool, parent *x509.Certificate, parentKey *rsa.PrivateKey) (*x509.Certificate, *rsa.PrivateKey) {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	keyID := make([]byte, sha1.Size)
+	_, _ = rand.Read(keyID)
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(int64(len(cn))),
+		Subject:               pkix.Name{CommonName: cn},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		BasicConstraintsValid: true,
+		IsCA:                  isCA,
+		SubjectKeyId:          keyID,
+		DNSNames:              []string{"localhost"},
+	}
+	issuer, issuerKey := parent, parentKey
+	if isCA {
+		tmpl.KeyUsage |= x509.KeyUsageCertSign
+		tmpl.AuthorityKeyId = keyID
+	}
+	if issuer == nil {
+		issuer, issuerKey = tmpl, key
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, issuer, &key.PublicKey, issuerKey)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return cert, key
+}
+
+// startTLSServer terminates TLS with leaf first and the issuers below it, and
+// returns the address to scan.
+func startTLSServer(t *testing.T, leaf *x509.Certificate, leafKey *rsa.PrivateKey, issuers ...*x509.Certificate) (string, string) {
+	t.Helper()
+	presented := tls.Certificate{PrivateKey: leafKey, Certificate: [][]byte{leaf.Raw}}
+	for _, issuer := range issuers {
+		presented.Certificate = append(presented.Certificate, issuer.Raw)
+	}
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, "OK")
+	}))
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{presented}}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	host, port, err := net.SplitHostPort(strings.TrimPrefix(server.URL, "https://"))
+	require.NoError(t, err)
+	return host, port
+}
+
+// scanWithOpenSSL runs the openssl backend against the fixture, the way the
+// runner does, with -tc enabled.
+func scanWithOpenSSL(t *testing.T, host, port string) *clients.Response {
+	t.Helper()
+	options := &clients.Options{TLSChain: true}
+	var err error
+	options.Fastdialer, err = fastdialer.NewDialer(fastdialer.DefaultOptions)
+	require.NoError(t, err)
+	client := &Client{dialer: options.Fastdialer, options: options}
+	response, err := client.ConnectWithOptions(host, host, port, clients.ConnectOptions{SNI: "localhost"})
+	require.NoError(t, err)
+	require.NotNil(t, response)
+	return response
+}
+
+// -un must not depend on which backend answered. ctls and ztls hand
+// IsUntrustedCA the intermediates only (PeerCertificates[1:] and zcrypto's
+// Certificates[1:]); the openssl backend passed the whole s_client listing,
+// which starts with the server's own certificate. A lone self-signed
+// certificate therefore came back as [self-signed] on ctls and ztls and as
+// [self-signed] [untrusted] on openssl, the backend -sm auto only reaches once
+// both others have failed.
+func TestUntrustedExcludesLeafCertificate(t *testing.T) {
+	t.Run("self-signed leaf is not an untrusted CA", func(t *testing.T) {
+		leaf, leafKey := issueCert(t, "localhost", true, nil, nil)
+		host, port := startTLSServer(t, leaf, leafKey)
+
+		response := scanWithOpenSSL(t, host, port)
+
+		require.True(t, response.SelfSigned)
+		require.False(t, response.Untrusted, "the leaf is reported by -ss, not by -un")
+	})
+
+	t.Run("untrusted root in the chain is still reported", func(t *testing.T) {
+		root, rootKey := issueCert(t, "Local Test Root CA", true, nil, nil)
+		leaf, leafKey := issueCert(t, "localhost", false, root, rootKey)
+		host, port := startTLSServer(t, leaf, leafKey, root)
+
+		response := scanWithOpenSSL(t, host, port)
+
+		require.True(t, response.Untrusted)
+	})
+}
+
+// Without -tc or certificate verification the chain comes from a second
+// s_client run. A server that rotates certificates between the two handshakes
+// answers that run with another leaf, which is still the server's own
+// certificate and must not be judged as a chain CA.
+func TestUntrustedExcludesLeafOfChainHandshake(t *testing.T) {
+	root, rootKey := issueCert(t, "Local Test Root CA", true, nil, nil)
+	first, firstKey := issueCert(t, "first.localhost", false, root, rootKey)
+	second, secondKey := issueCert(t, "second.localhost", true, nil, nil)
+
+	var handshakes atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, "OK")
+	}))
+	server.TLS = &tls.Config{GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+		if handshakes.Add(1) == 1 {
+			return &tls.Certificate{PrivateKey: firstKey, Certificate: [][]byte{first.Raw}}, nil
+		}
+		return &tls.Certificate{PrivateKey: secondKey, Certificate: [][]byte{second.Raw}}, nil
+	}}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	host, port, err := net.SplitHostPort(strings.TrimPrefix(server.URL, "https://"))
+	require.NoError(t, err)
+
+	options := &clients.Options{}
+	options.Fastdialer, err = fastdialer.NewDialer(fastdialer.DefaultOptions)
+	require.NoError(t, err)
+	client := &Client{dialer: options.Fastdialer, options: options}
+	response, err := client.ConnectWithOptions(host, host, port, clients.ConnectOptions{SNI: "localhost"})
+	require.NoError(t, err)
+
+	require.Equal(t, "first.localhost", response.SubjectCN)
+	require.EqualValues(t, 2, handshakes.Load())
+	require.False(t, response.Untrusted)
 }

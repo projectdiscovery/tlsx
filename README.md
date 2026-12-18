@@ -80,6 +80,8 @@ PROBES:
    -cn                      display subject common names
    -so                      display subject organization name
    -tv, -tls-version        display used tls version
+   -np, -negotiated-protocol  display the application protocol negotiated with ALPN
+   -pq, -post-quantum       display post-quantum readiness of the key exchange and certificate (pq, hybrid, classical)
    -cipher                  display used cipher
    -hash string             display certificate fingerprint hashes (md5,sha1,sha256)
    -jarm                    display jarm fingerprint hash
@@ -88,6 +90,7 @@ PROBES:
    -tps, -probe-status      display tls probe status
    -ve, -version-enum       enumerate and display supported tls versions
    -ce, -cipher-enum        enumerate and display supported cipher
+   -ge, -group-enum         enumerate and display supported key exchange groups (ctls, auto scan mode)
    -ct, -cipher-type value  ciphers types to enumerate. possible values: all/secure/insecure/weak (comma-separated) (default all)
    -ch, -client-hello       include client hello in json output (ztls mode only)
    -sh, -server-hello       include server hello in json output (ztls mode only)
@@ -105,6 +108,7 @@ CONFIGURATIONS:
    -r, -resolvers string[]      list of resolvers to use
    -cc, -cacert string          client certificate authority file
    -ci, -cipher-input string[]  ciphers to use with tls connection
+   -alpn string[]           application protocols to offer with ALPN, ctls and ztls scan modes (e.g. h2,http/1.1)
    -sni string[]                tls sni hostname to use
    -rs, -random-sni             use random sni when empty
    -rps, -rev-ptr-sni           perform reverse PTR to retrieve SNI from IP

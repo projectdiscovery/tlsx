@@ -92,7 +92,7 @@ func (w *StandardWriter) Write(event *clients.Response) error {
 			data = decolorizerRegex.ReplaceAll(data, []byte(""))
 		}
 		if writeErr := w.outputFile.Write(data); writeErr != nil {
-			return errkit.Wrap(err, "could not write to output")
+			return errkit.Wrap(writeErr, "could not write to output")
 		}
 	}
 	return nil
@@ -200,6 +200,23 @@ func (w *StandardWriter) formatStandard(output *clients.Response) ([]byte, error
 		builder.WriteString(w.aurora.Blue(strings.ToUpper(output.Version)).String())
 		builder.WriteString("]")
 	}
+	if w.options.PostQuantum && output.PostQuantum != nil {
+		if output.PostQuantum.KeyExchange != "" {
+			builder.WriteString(" [")
+			builder.WriteString(w.aurora.Cyan("kex:" + output.PostQuantum.KeyExchange).String())
+			builder.WriteString("]")
+		}
+		if output.PostQuantum.Certificate != "" {
+			builder.WriteString(" [")
+			builder.WriteString(w.aurora.Cyan("cert:" + output.PostQuantum.Certificate).String())
+			builder.WriteString("]")
+		}
+	}
+	if w.options.NegotiatedProtocol && output.ALPN != "" {
+		builder.WriteString(" [")
+		builder.WriteString(w.aurora.Cyan(output.ALPN).String())
+		builder.WriteString("]")
+	}
 	if w.options.Cipher {
 		builder.WriteString(" [")
 		builder.WriteString(w.aurora.Green(output.Cipher).String())
@@ -274,6 +291,16 @@ func (w *StandardWriter) formatStandard(output *clients.Response) ([]byte, error
 		builder.WriteString(" [")
 		builder.WriteString(w.aurora.Magenta(output.Ja3sHash).String())
 		builder.WriteString("]")
+	}
+
+	if w.options.TlsGroupsEnum && len(output.GroupEnum) > 0 {
+		groups := w.aurora.Magenta(strings.Join(output.GroupEnum, ",")).String()
+		if w.options.TlsCiphersEnum {
+			// cipher enumeration prints one prefixed line per tls version
+			_, _ = fmt.Fprintf(builder, "%v [%v]\n", outputPrefix, groups)
+		} else {
+			_, _ = fmt.Fprintf(builder, " [%v]", groups)
+		}
 	}
 
 	if w.options.TlsCiphersEnum {

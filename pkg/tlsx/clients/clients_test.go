@@ -1,6 +1,8 @@
 package clients
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -8,11 +10,14 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestIsMisMatchedCert(t *testing.T) {
@@ -34,6 +39,12 @@ func TestIsMisMatchedCert(t *testing.T) {
 		{args{host: "baz1.example.net", names: []string{"baz*.example.net"}}, false},
 		{args{host: "foobaz.example.net", names: []string{"*baz.example.net"}}, false},
 		{args{host: "buzz.example.net", names: []string{"b*z.example.net"}}, false},
+
+		// fully qualified names with a trailing dot
+		{args{host: "target.com.", names: []string{"target.com"}}, false},
+		{args{host: "foo.target.com.", names: []string{"*.target.com"}}, false},
+		{args{host: "target.com", names: []string{"target.com."}}, true},
+		{args{host: "other.com.", names: []string{"target.com"}}, true},
 
 		// multilevel domains
 		{args{host: "xyz.subdomain.target.com", names: []string{"*.target.com"}}, true},
@@ -277,4 +288,66 @@ func TestIsTLSRevokedSkippedUnlessEnabled(t *testing.T) {
 func TestIsMisMatchedCertWildcardCase(t *testing.T) {
 	assert.False(t, IsMisMatchedCert("API1.EXAMPLE.COM", []string{"api*.example.com"}))
 	assert.True(t, IsMisMatchedCert("aba.example.com", []string{"ab*ba.example.com"}))
+}
+
+func TestIsTLSRevokedStatus(t *testing.T) {
+	const goodSerial, revokedSerial = 1, 2
+	now := time.Now()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	issuer := &x509.Certificate{KeyUsage: x509.KeyUsageCRLSign, SubjectKeyId: []byte{1}}
+	crl, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+		Number:     big.NewInt(1),
+		ThisUpdate: now.Add(-time.Hour),
+		NextUpdate: now.Add(time.Hour),
+		RevokedCertificateEntries: []x509.RevocationListEntry{
+			{SerialNumber: big.NewInt(revokedSerial), RevocationTime: now.Add(-time.Hour)},
+		},
+	}, issuer, key)
+	require.NoError(t, err)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/ca.crl" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(crl)
+	}))
+	defer server.Close()
+
+	const day = 24 * time.Hour
+	tests := []struct {
+		name         string
+		serial       int64
+		notBefore    time.Duration
+		notAfter     time.Duration
+		crlPath      string
+		want         bool
+		wantHardFail bool
+	}{
+		{"valid, not revoked", goodSerial, -day, day, "/ca.crl", false, false},
+		{"valid, revoked", revokedSerial, -day, day, "/ca.crl", true, true},
+		{"expired, not revoked", goodSerial, -2 * day, -day, "/ca.crl", false, false},
+		{"expired, revoked", revokedSerial, -2 * day, -day, "/ca.crl", true, true},
+		{"not yet valid, not revoked", goodSerial, day, 2 * day, "/ca.crl", false, false},
+		{"valid, CRL unavailable", goodSerial, -day, day, "/missing.crl", false, true},
+		{"expired, CRL unavailable", goodSerial, -2 * day, -day, "/missing.crl", false, true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			notBefore, notAfter := now.Add(test.notBefore), now.Add(test.notAfter)
+			cert := &x509.Certificate{
+				SerialNumber:          big.NewInt(test.serial),
+				NotBefore:             notBefore,
+				NotAfter:              notAfter,
+				CRLDistributionPoints: []string{server.URL + test.crlPath},
+			}
+
+			assert.Equal(t, test.want, IsTLSRevoked(&Options{Revoked: true}, cert))
+			assert.Equal(t, test.wantHardFail, IsTLSRevoked(&Options{Revoked: true, HardFail: true}, cert))
+			assert.Equal(t, notBefore, cert.NotBefore, "the caller's certificate must not change")
+			assert.Equal(t, notAfter, cert.NotAfter, "the caller's certificate must not change")
+		})
+	}
 }
