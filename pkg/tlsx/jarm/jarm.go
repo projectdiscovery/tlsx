@@ -8,7 +8,6 @@ import (
 	"time"
 
 	gojarm "github.com/hdm/jarm-go"
-	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/utils/conn/connpool"
 )
@@ -16,7 +15,7 @@ import (
 const poolCount = 3
 
 // fingerprint probes a single host/port
-func HashWithDialer(dialer *fastdialer.Dialer, host string, port int, duration int) (string, error) {
+func HashWithDialer(dialer connpool.Dialer, host string, port int, duration int) (string, error) {
 	results := []string{}
 	addr := net.JoinHostPort(host, fmt.Sprintf("%d", port))
 

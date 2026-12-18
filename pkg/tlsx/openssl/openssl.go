@@ -222,6 +222,7 @@ func (c *Client) getOpenSSLopts(hostname, ip, port string, options clients.Conne
 		ServerName: options.SNI,
 		Protocol:   protocol,
 		CAFile:     c.options.CACertificate,
+		StartTLS:   c.options.StartTLS,
 	}
 	if (ip != "" && iputil.IsIP(ip)) || c.options.ScanAllIPs || len(c.options.IPVersion) > 0 {
 		opensslOptions.Address = net.JoinHostPort(ip, port)

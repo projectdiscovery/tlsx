@@ -14,7 +14,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/tlsx/pkg/output/stats"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/clients"
@@ -27,7 +26,6 @@ import (
 
 // Client is a TLS grabbing client using crypto/tls
 type Client struct {
-	dialer           *fastdialer.Dialer
 	tlsConfig        *tls.Config
 	options          *clients.Options
 	configuredGroups []string
@@ -52,7 +50,6 @@ var versionToTLSVersionString = map[uint16]string{
 // New creates a new grabbing client using crypto/tls
 func New(options *clients.Options) (*Client, error) {
 	c := &Client{
-		dialer: options.Fastdialer,
 		tlsConfig: &tls.Config{
 			MinVersion:         tls.VersionTLS10,
 			MaxVersion:         tls.VersionTLS13,
@@ -153,7 +150,7 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 		// Closing the raw connection is safer as TLS layers might hold internal locks.
 		_ = rawConn.Close()
 		// Synchronously drain the channel to ensure the goroutine exits before returning.
-		<-errChan //nolint:errcheck
+		<-errChan                                                                                      //nolint:errcheck
 		return nil, errorutil.NewWithTag("ctls", "timeout while attempting handshake").Wrap(ctx.Err()) //nolint
 	case err = <-errChan:
 		if err != nil {
@@ -273,7 +270,7 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 	if err != nil {
 		return enumeratedCiphers, errorutil.NewWithErr(err).Msgf("failed to setup connection pool") //nolint
 	}
-	pool.Dialer = c.dialer
+	pool.Dialer = c.options.Dialer()
 	go func() {
 		if err := pool.Run(); err != nil && !errors.Is(err, context.Canceled) {
 			gologger.Error().Msgf("tlsx: ctls: failed to run connection pool: %v", err)
