@@ -10,6 +10,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -32,6 +33,104 @@ import (
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/clients"
 	"github.com/stretchr/testify/require"
 )
+
+func TestTLS13ProtocolMapping(t *testing.T) {
+	protocol, err := getProtocol("tls13")
+	require.NoError(t, err)
+	require.Equal(t, TLSv1_3, protocol)
+	require.Equal(t, "tls1_3", protocol.String())
+	require.Contains(t, SupportedTLSVersions, "tls13")
+	require.Equal(t, "tls13", (&Session{Protocol: "TLSv1.3"}).getTLSVersion())
+
+	args, err := (&Options{Address: "example.test:443", Protocol: protocol, Trace: true}).Args()
+	require.NoError(t, err)
+	require.Contains(t, args, "-tls1_3")
+	require.Contains(t, args, "-trace")
+}
+
+func TestOpenSSLTraceSupportDetection(t *testing.T) {
+	require.True(t, supportsOpenSSLTrace("s_client options:\n -connect host:port\n -trace\n"))
+	require.False(t, supportsOpenSSLTrace("s_client options:\n -connect host:port\n"))
+}
+
+func TestTLS13TraceIsOptional(t *testing.T) {
+	oldTraceSupported := traceSupported
+	t.Cleanup(func() { traceSupported = oldTraceSupported })
+	client := &Client{options: &clients.Options{}}
+
+	for _, test := range []struct {
+		name            string
+		traceSupported  bool
+		wantTraceOption bool
+	}{
+		{name: "without trace support"},
+		{name: "with trace support", traceSupported: true, wantTraceOption: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			traceSupported = test.traceSupported
+			opts, err := client.getOpenSSLopts("example.com", "", "443", clients.ConnectOptions{VersionTLS: "tls13"})
+			require.Nil(t, err)
+			require.Equal(t, test.wantTraceOption, opts.Trace)
+			args, argsErr := opts.Args()
+			require.NoError(t, argsErr)
+			if test.wantTraceOption {
+				require.Contains(t, args, "-trace")
+			} else {
+				require.NotContains(t, args, "-trace")
+			}
+		})
+	}
+}
+
+func TestTLS13CipherSuiteArgs(t *testing.T) {
+	opts := &Options{
+		Address:      "example.test:443",
+		Protocol:     TLSv1_3,
+		CipherSuites: []string{"TLS_AES_128_GCM_SHA256", "TLS_AES_256_GCM_SHA384"},
+	}
+	args, err := opts.Args()
+	require.NoError(t, err)
+	require.Contains(t, args, "-ciphersuites")
+	require.Contains(t, args, "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384")
+	require.NotContains(t, args, "-cipher")
+
+	legacyArgs, err := (&Options{Address: "example.test:443", Cipher: []string{"ECDHE-RSA-AES128-GCM-SHA256"}}).Args()
+	require.NoError(t, err)
+	require.Contains(t, legacyArgs, "-cipher")
+	require.NotContains(t, legacyArgs, "-ciphersuites")
+}
+
+func TestGetTLS13CipherSuites(t *testing.T) {
+	input := []string{"ECDHE-RSA-AES128-GCM-SHA256", "TLS_AES_128_GCM_SHA256", "TLS_CHACHA20_POLY1305_SHA256"}
+	require.Equal(t, []string{"TLS_AES_128_GCM_SHA256", "TLS_CHACHA20_POLY1305_SHA256"}, getTLS13CipherSuites(input))
+}
+
+func TestReadModernOpenSSLSessionData(t *testing.T) {
+	tests := []struct {
+		name   string
+		data   string
+		cipher string
+	}{
+		{
+			name:   "session summary",
+			data:   "CONNECTED(00000003)\nNew, TLSv1.3, Cipher is TLS_AES_256_GCM_SHA384\n",
+			cipher: "TLS_AES_256_GCM_SHA384",
+		},
+		{
+			name:   "brief summary",
+			data:   "CONNECTED(00000003)\nProtocol version: TLSv1.3\nCiphersuite: TLS_AES_128_GCM_SHA256\n",
+			cipher: "TLS_AES_128_GCM_SHA256",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			response, err := readSessionData(test.data)
+			require.NoError(t, err)
+			require.Equal(t, "tls13", response.getTLSVersion())
+			require.Equal(t, test.cipher, response.Cipher)
+		})
+	}
+}
 
 func TestCertificatesWithoutLeaf(t *testing.T) {
 	leaf := &x509.Certificate{Raw: []byte("leaf")}
@@ -127,7 +226,7 @@ func TestCertChain(t *testing.T) {
 }
 
 func TestSessionData(t *testing.T) {
-	versions := []string{"tls10", "tls11", "tls12"}
+	versions := []string{"tls10", "tls11", "tls12", "tls13"}
 	for _, v := range versions {
 		prot, err := getProtocol(v)
 		require.Nil(t, err)
@@ -281,6 +380,72 @@ func TestGetOpenSSLOptsCiphers(t *testing.T) {
 		})
 		require.Nil(t, err)
 		require.Empty(t, opts.Cipher)
+	})
+
+	t.Run("TLS 1.3 uses cipher suites", func(t *testing.T) {
+		tls13Ciphers := getTLS13CipherSuites(AllCiphersNames)
+		if len(tls13Ciphers) == 0 {
+			t.Skip("no TLS 1.3 cipher suites supported by openssl")
+		}
+		client := &Client{options: &clients.Options{}}
+		opts, err := client.getOpenSSLopts("example.com", "", "443", clients.ConnectOptions{
+			VersionTLS: "tls13",
+			Ciphers:    []string{tls13Ciphers[0]},
+		})
+		require.Nil(t, err)
+		require.Equal(t, []string{tls13Ciphers[0]}, opts.CipherSuites)
+		require.Empty(t, opts.Cipher)
+	})
+
+	t.Run("TLS 1.3 filters legacy ciphers from configured list", func(t *testing.T) {
+		var tls13Cipher, legacyCipher string
+		for _, cipher := range AllCiphersNames {
+			if strings.HasPrefix(strings.ToUpper(cipher), "TLS_") && tls13Cipher == "" {
+				tls13Cipher = cipher
+			} else if !strings.HasPrefix(strings.ToUpper(cipher), "TLS_") && legacyCipher == "" {
+				legacyCipher = cipher
+			}
+		}
+		if tls13Cipher == "" || legacyCipher == "" {
+			t.Skip("need TLS 1.3 and legacy cipher suites supported by openssl")
+		}
+
+		client := &Client{options: &clients.Options{}}
+		opts, err := client.getOpenSSLopts("example.com", "", "443", clients.ConnectOptions{
+			VersionTLS: "tls13",
+			Ciphers:    []string{legacyCipher, tls13Cipher},
+		})
+		require.Nil(t, err)
+		require.Equal(t, []string{tls13Cipher}, opts.CipherSuites)
+		require.Empty(t, opts.Cipher)
+	})
+
+	t.Run("TLS 1.3 rejects configured list without TLS 1.3 suites", func(t *testing.T) {
+		var legacyCipher string
+		for _, cipher := range AllCiphersNames {
+			if !strings.HasPrefix(strings.ToUpper(cipher), "TLS_") {
+				legacyCipher = cipher
+				break
+			}
+		}
+		if legacyCipher == "" {
+			t.Skip("no legacy cipher suites supported by openssl")
+		}
+
+		client := &Client{options: &clients.Options{}}
+		_, err := client.getOpenSSLopts("example.com", "", "443", clients.ConnectOptions{
+			VersionTLS: "tls13",
+			Ciphers:    []string{legacyCipher},
+		})
+		require.NotNil(t, err)
+		require.Contains(t, err.Error(), "no TLS 1.3 cipher suites")
+	})
+
+	t.Run("TLS 1.3 leaves defaults unconstrained without configured ciphers", func(t *testing.T) {
+		client := &Client{options: &clients.Options{}}
+		opts, err := client.getOpenSSLopts("example.com", "", "443", clients.ConnectOptions{VersionTLS: "tls13"})
+		require.Nil(t, err)
+		require.Empty(t, opts.CipherSuites)
 	})
 
 	t.Run("invalid client options cipher returns error", func(t *testing.T) {
@@ -526,9 +691,14 @@ func TestParseCertificatesWithInvalidChainCert(t *testing.T) {
 	}
 	certDER, err := x509.CreateCertificate(rand.Reader, certTemplate, certTemplate, &key.PublicKey, key)
 	require.NoError(t, err)
+	auxDER, err := x509.CreateCertificate(rand.Reader, certTemplate, certTemplate, &key.PublicKey, key)
+	require.NoError(t, err)
+	auxDER = withNegativeSerialNumber(t, auxDER)
+	_, err = x509.ParseCertificate(auxDER)
+	require.Error(t, err)
 
 	output := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER})) +
-		string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("invalid intermediate")}))
+		string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: auxDER}))
 
 	certs, err := parseCertificatesWithInvalidChainCerts(output)
 	require.NoError(t, err)
@@ -537,6 +707,170 @@ func TestParseCertificatesWithInvalidChainCert(t *testing.T) {
 
 	_, err = parseCertificates(output)
 	require.Error(t, err)
+}
+
+func withNegativeSerialNumber(t *testing.T, certificateDER []byte) []byte {
+	t.Helper()
+
+	var certificate asn1.RawValue
+	rest, err := asn1.Unmarshal(certificateDER, &certificate)
+	require.NoError(t, err)
+	require.Empty(t, rest)
+
+	var tbsCertificate asn1.RawValue
+	_, err = asn1.Unmarshal(certificate.Bytes, &tbsCertificate)
+	require.NoError(t, err)
+
+	var firstField asn1.RawValue
+	remaining, err := asn1.Unmarshal(tbsCertificate.Bytes, &firstField)
+	require.NoError(t, err)
+	serialOffsetInTBS := 0
+	serial := firstField
+	if firstField.Class == asn1.ClassContextSpecific && firstField.Tag == 0 {
+		serialOffsetInTBS = len(firstField.FullBytes)
+		remaining, err = asn1.Unmarshal(remaining, &serial)
+		require.NoError(t, err)
+	}
+	require.Equal(t, asn1.TagInteger, serial.Tag)
+	require.Equal(t, []byte{1}, serial.Bytes)
+
+	certificateHeaderLength := len(certificate.FullBytes) - len(certificate.Bytes)
+	tbsHeaderLength := len(tbsCertificate.FullBytes) - len(tbsCertificate.Bytes)
+	serialHeaderLength := len(serial.FullBytes) - len(serial.Bytes)
+	serialValueOffset := certificateHeaderLength + tbsHeaderLength + serialOffsetInTBS + serialHeaderLength
+	negativeSerialDER := append([]byte(nil), certificateDER...)
+	negativeSerialDER[serialValueOffset] = 0xff // DER INTEGER -1, preserving the encoded length.
+	return negativeSerialDER
+}
+
+func TestShouldAllowInvalidChainCerts(t *testing.T) {
+	tests := []struct {
+		name                    string
+		verifyServerCertificate bool
+		tlsChain                bool
+		trace                   bool
+		want                    bool
+	}{
+		{name: "chain output without verification", tlsChain: true, want: true},
+		{name: "trace without chain output", trace: true, want: true},
+		{name: "verification remains strict", verifyServerCertificate: true, tlsChain: true, trace: true, want: false},
+		{name: "ordinary scan remains strict", want: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := shouldAllowInvalidChainCerts(test.verifyServerCertificate, test.tlsChain, test.trace)
+			require.Equal(t, test.want, got)
+		})
+	}
+}
+
+func TestTLS13TraceAllowsInvalidAuxiliaryCertificate(t *testing.T) {
+	if !traceSupported {
+		t.Skip("openssl trace support is unavailable")
+	}
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	certTemplate := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "example.com"},
+		DNSNames:              []string{"example.com"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+	}
+	certDER, err := x509.CreateCertificate(rand.Reader, certTemplate, certTemplate, &key.PublicKey, key)
+	require.NoError(t, err)
+	leaf, err := x509.ParseCertificate(certDER)
+	require.NoError(t, err)
+	auxTemplate := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "auxiliary.example"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign,
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+	}
+	auxDER, err := x509.CreateCertificate(rand.Reader, auxTemplate, auxTemplate, &key.PublicKey, key)
+	require.NoError(t, err)
+	auxDER = withNegativeSerialNumber(t, auxDER)
+	_, err = x509.ParseCertificate(auxDER)
+	require.Error(t, err)
+
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		Certificates: []tls.Certificate{{
+			Certificate: [][]byte{certDER, auxDER},
+			PrivateKey:  key,
+			Leaf:        leaf,
+		}},
+		MinVersion: tls.VersionTLS13,
+		MaxVersion: tls.VersionTLS13,
+	})
+	require.NoError(t, err)
+	defer func() { _ = listener.Close() }()
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				_, _ = io.Copy(io.Discard, conn)
+			}()
+		}
+	}()
+
+	host, port, err := net.SplitHostPort(listener.Addr().String())
+	require.NoError(t, err)
+	traceOpts := &Options{
+		Address:    net.JoinHostPort(host, port),
+		ServerName: "example.com",
+		CertChain:  true,
+		Trace:      true,
+		Protocol:   TLSv1_3,
+	}
+	traceArgs, err := traceOpts.Args()
+	require.NoError(t, err)
+	traceOutput, err := execOpenSSL(context.Background(), traceArgs)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, strings.Count(traceOutput.Stdout, "-----BEGIN CERTIFICATE-----"), 2)
+	_, err = parseCertificates(traceOutput.Stdout)
+	require.Error(t, err)
+	parsedCerts, err := parseCertificatesWithInvalidChainCerts(traceOutput.Stdout)
+	require.NoError(t, err)
+	require.NotEmpty(t, parsedCerts)
+	require.Equal(t, certDER, parsedCerts[0].Raw)
+	for _, cert := range parsedCerts {
+		require.NotEqual(t, auxDER, cert.Raw)
+	}
+
+	for _, test := range []struct {
+		name     string
+		tlsChain bool
+	}{
+		{name: "without chain output"},
+		{name: "with chain output", tlsChain: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client, err := New(&clients.Options{TLSChain: test.tlsChain, Timeout: 5})
+			require.NoError(t, err)
+			response, err := client.ConnectWithOptions(host, host, port, clients.ConnectOptions{
+				SNI:        "example.com",
+				VersionTLS: "tls13",
+			})
+			require.NoError(t, err)
+			require.NotNil(t, response)
+			require.Equal(t, "example.com", response.SubjectCN)
+			require.Equal(t, "tls13", response.Version)
+			require.True(t, strings.HasPrefix(response.Cipher, "TLS_"), "unexpected TLS 1.3 cipher %q", response.Cipher)
+			require.False(t, response.Untrusted)
+		})
+	}
 }
 
 func TestMain(m *testing.M) {

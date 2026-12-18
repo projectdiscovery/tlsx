@@ -26,6 +26,16 @@ func toOpenSSLCiphers(cipher ...string) ([]string, error) {
 	return arr, nil
 }
 
+func getTLS13CipherSuites(cipherNames []string) []string {
+	suites := make([]string, 0, len(cipherNames))
+	for _, name := range cipherNames {
+		if strings.HasPrefix(strings.ToUpper(name), "TLS_") {
+			suites = append(suites, name)
+		}
+	}
+	return suites
+}
+
 func parseSessionValue(line string) string {
 	// use fields to avoid whitespace issues
 	tarr := strings.Fields(line)

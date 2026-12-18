@@ -12,7 +12,7 @@ var SupportedTLSVersions = []string{
 	"tls10",
 	"tls11",
 	"tls12",
-	// "tls13",
+	"tls13",
 }
 
 type Protocols int
@@ -35,8 +35,8 @@ func (p *Protocols) String() string {
 		return "tls1_1"
 	case 2:
 		return "tls1_2"
-	// case 3:
-	// 	return "tls1_3"
+	case 3:
+		return "tls1_3"
 	case 4:
 		return "dtls1"
 	case 5:
@@ -54,8 +54,8 @@ func getProtocol(versionTLS string) (Protocols, error) {
 		return TLSv1_1, nil
 	case "tls12":
 		return TLSv1_2, nil
-	// case "tls13":
-	// 	tlsversion = TLSv1_3
+	case "tls13":
+		return TLSv1_3, nil
 	// case "dtls10":
 	// 	tlsversion = DTLSv1
 	// case "dtls12":
@@ -69,8 +69,10 @@ func getProtocol(versionTLS string) (Protocols, error) {
 type Options struct {
 	Address       string    // host:port address to connect
 	Cipher        []string  // Cipher to use while connecting
+	CipherSuites  []string  // TLS 1.3 cipher suites to use while connecting
 	ServerName    string    // Set TLS extension servername in ClientHello (SNI)
 	CertChain     bool      // Show Certificate Chain
+	Trace         bool      // Trace handshake messages and extensions
 	Protocol      Protocols // protocol to use
 	CAFile        string    // CA Certificate File
 	SkipCertParse bool      // SkipCertParse skips parsing and validating certs
@@ -89,11 +91,17 @@ func (o *Options) Args() ([]string, error) {
 	if len(o.Cipher) != 0 {
 		args = append(args, "-cipher", strings.Join(o.Cipher, ","))
 	}
+	if len(o.CipherSuites) != 0 {
+		args = append(args, "-ciphersuites", strings.Join(o.CipherSuites, ":"))
+	}
 	if o.ServerName != "" {
 		args = append(args, "-servername", o.ServerName)
 	}
 	if o.CertChain {
 		args = append(args, "-showcerts")
+	}
+	if o.Trace {
+		args = append(args, "-trace")
 	}
 
 	if o.Protocol.String() != "" {
@@ -125,8 +133,8 @@ func (s *Session) getTLSVersion() string {
 		return "tls11"
 	case "TLSv1.2":
 		return "tls12"
-	// case "TLSv1.3":
-	// 	return "tls13"
+	case "TLSv1.3":
+		return "tls13"
 	default:
 		return s.Protocol
 	}
@@ -137,4 +145,5 @@ type Response struct {
 	AllCerts           []*x509.Certificate
 	Session            *Session
 	ClientCertRequired bool
+	SupportedGroups    []string
 }

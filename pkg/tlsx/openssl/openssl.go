@@ -94,7 +94,12 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 	// Verification and chain output need the leaf and its intermediates from the same handshake.
 	opensslOpts.CertChain = c.options.VerifyServerCertificate || c.options.TLSChain
 	// Here _ contains handshake errors and other errors returned by openssl
-	resp, errx := getResponse(ctx, opensslOpts, c.options.TLSChain && !c.options.VerifyServerCertificate)
+	allowInvalidChainCerts := shouldAllowInvalidChainCerts(
+		c.options.VerifyServerCertificate,
+		c.options.TLSChain,
+		opensslOpts.Trace,
+	)
+	resp, errx := getResponse(ctx, opensslOpts, allowInvalidChainCerts)
 	if errx != nil {
 		return nil, errx.Msgf("failed to response from openssl").WithTag(PkgTag) //nolint
 	}
@@ -112,6 +117,7 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 		ProbeStatus:         true,
 		Port:                port,
 		Version:             resp.Session.getTLSVersion(),
+		SupportedGroups:     resp.SupportedGroups,
 		CertificateResponse: clients.Convertx509toResponse(c.options, hostname, resp.AllCerts[0], c.options.Cert),
 		Cipher:              resp.Session.Cipher,
 		TLSConnection:       "openssl",
@@ -124,9 +130,9 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 	// a self-signed CA that is not a known root, so a self-signed leaf must not
 	// count: -un has to answer the same on all three backends.
 	var chainCerts []*x509.Certificate
-	if opensslOpts.CertChain {
+	if opensslOpts.CertChain || opensslOpts.Trace {
 		chainCerts = certificatesWithoutLeaf(deduplicateCertificates(resp.AllCerts), resp.AllCerts[0])
-	} else if certs := getCertChain(ctx, opensslOpts); len(certs) > 0 {
+	} else if certs := getCertChain(ctx, opensslOpts, !c.options.VerifyServerCertificate); len(certs) > 0 {
 		// This list comes from a second handshake, whose leaf can differ from
 		// resp.AllCerts[0] when the server rotates certificates, so drop it by
 		// position instead of by comparing it with the first handshake's leaf.
@@ -142,6 +148,10 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 		response.Chain = responses
 	}
 	return response, nil
+}
+
+func shouldAllowInvalidChainCerts(verifyServerCertificate, tlsChain, trace bool) bool {
+	return !verifyServerCertificate && (tlsChain || trace)
 }
 
 func certificatesWithoutLeaf(certs []*x509.Certificate, leaf *x509.Certificate) []*x509.Certificate {
@@ -163,6 +173,9 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 	if err != nil {
 		return nil, err.Msgf("failed to generate openssl options") //nolint
 	}
+	if opensslOpts.Protocol == TLSv1_3 {
+		toEnumerate = getTLS13CipherSuites(toEnumerate)
+	}
 	opensslOpts.SkipCertParse = true
 	gologger.Debug().Label(PkgTag).Msgf("Starting cipher enumeration with %v ciphers in %v", len(toEnumerate), options.VersionTLS)
 
@@ -175,7 +188,11 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 
 	for _, v := range toEnumerate {
 		func() {
-			opensslOpts.Cipher = []string{v}
+			if opensslOpts.Protocol == TLSv1_3 {
+				opensslOpts.CipherSuites = []string{v}
+			} else {
+				opensslOpts.Cipher = []string{v}
+			}
 			stats.IncrementOpensslTLSConnections()
 
 			ctx, cancel := context.WithTimeout(context.TODO(), time.Duration(timeout)*time.Second)
@@ -220,6 +237,7 @@ func (c *Client) getOpenSSLopts(hostname, ip, port string, options clients.Conne
 	// Note: CLI options are omitted if given value is empty
 	opensslOptions := &Options{
 		ServerName: options.SNI,
+		Trace:      protocol == TLSv1_3 && traceSupported,
 		Protocol:   protocol,
 		CAFile:     c.options.CACertificate,
 		StartTLS:   c.options.StartTLS,
@@ -248,7 +266,17 @@ func (c *Client) getOpenSSLopts(hostname, ip, port string, options clients.Conne
 		if err != nil {
 			return nil, errorutils.NewWithErr(err).WithTag("openssl") //nolint
 		}
-		opensslOptions.Cipher = opensslCiphers
+		if protocol == TLSv1_3 {
+			if len(opensslCiphers) > 0 {
+				opensslCiphers = getTLS13CipherSuites(opensslCiphers)
+				if len(opensslCiphers) == 0 {
+					return nil, errorutils.NewWithTag("openssl", "no TLS 1.3 cipher suites found in configured ciphers") //nolint
+				}
+			}
+			opensslOptions.CipherSuites = opensslCiphers
+		} else {
+			opensslOptions.Cipher = opensslCiphers
+		}
 		if opensslOptions.ServerName == "" {
 			// If there are multiple VHOST openssl returns errors unless hostname is specified (ex: projectdiscovery.io)
 			opensslOptions.ServerName = hostname
@@ -262,16 +290,23 @@ func (c *Client) getOpenSSLopts(hostname, ip, port string, options clients.Conne
 }
 
 // getCertChain returns the certificates presented by the server in leaf-first order.
-func getCertChain(ctx context.Context, opts *Options) []*x509.Certificate {
+func getCertChain(ctx context.Context, opts *Options, allowInvalidChainCerts bool) []*x509.Certificate {
 	responses := []*x509.Certificate{}
 	chainOpts := *opts
 	chainOpts.CertChain = true
+	chainOpts.Trace = false
 	args, _ := chainOpts.Args()
 	result, er := execOpenSSL(ctx, args)
 	if er != nil {
 		return responses
 	}
-	certs, err := parseCertificates(result.Stdout)
+	var certs []*x509.Certificate
+	var err error
+	if allowInvalidChainCerts {
+		certs, err = parseCertificatesWithInvalidChainCerts(result.Stdout)
+	} else {
+		certs, err = parseCertificates(result.Stdout)
+	}
 	if err != nil {
 		return responses
 	}
