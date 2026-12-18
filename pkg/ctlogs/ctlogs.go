@@ -443,10 +443,7 @@ func ConvertCertificateToResponseWithMeta(cert *x509.Certificate, sourceName str
 	}
 
 	// Create certificate response
-	signatureAlgorithm := clients.SignatureAlgorithmFromCertificate(cert.Raw)
-	if signatureAlgorithm == "" {
-		signatureAlgorithm = cert.SignatureAlgorithm.String()
-	}
+	signatureAlgorithm := clients.SignatureAlgorithmName(cert)
 	certResp := &clients.CertificateResponse{
 		NotBefore:          cert.NotBefore,
 		NotAfter:           cert.NotAfter,

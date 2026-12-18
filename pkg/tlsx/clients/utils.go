@@ -67,6 +67,11 @@ func signatureAlgorithmName(cert *x509.Certificate) string {
 	return "unknown"
 }
 
+// SignatureAlgorithmName returns the signature algorithm of an already parsed certificate.
+func SignatureAlgorithmName(cert *x509.Certificate) string {
+	return signatureAlgorithmName(cert)
+}
+
 // SignatureAlgorithmFromCertificate returns the signature algorithm of a DER-encoded certificate.
 // An empty string is returned when the certificate cannot be parsed.
 func SignatureAlgorithmFromCertificate(rawCert []byte) string {
