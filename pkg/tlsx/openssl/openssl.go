@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"net"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/projectdiscovery/fastdialer/fastdialer"
@@ -20,9 +21,11 @@ import (
 
 // Client is a TLS grabbing client using crypto/tls
 type Client struct {
-	dialer  *fastdialer.Dialer
-	options *clients.Options
-	rootCAs *x509.CertPool
+	dialer     *fastdialer.Dialer
+	dialerOnce sync.Once
+	dialerErr  error
+	options    *clients.Options
+	rootCAs    *x509.CertPool
 }
 
 // New creates a new grabbing client using crypto/tls
@@ -51,6 +54,21 @@ func New(options *clients.Options) (*Client, error) {
 	return c, nil
 }
 
+// initDialer lazily creates the dialer at most once so concurrent scans on a
+// client without a preconfigured Fastdialer do not race on c.dialer.
+func (c *Client) initDialer() error {
+	c.dialerOnce.Do(func() {
+		if c.dialer != nil {
+			return
+		}
+		c.dialer, c.dialerErr = fastdialer.NewDialer(fastdialer.DefaultOptions)
+	})
+	if c.dialerErr != nil {
+		return errorutils.NewWithErr(c.dialerErr).WithTag(PkgTag, "fastdialer").Msgf("failed to create new fastdialer") //nolint
+	}
+	return nil
+}
+
 // Connect connects to a host and grabs the response data
 func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.ConnectOptions) (*clients.Response, error) {
 	opensslOpts, errx := c.getOpenSSLopts(hostname, ip, port, options)
@@ -70,12 +88,8 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 	defer cancel()
 
 	// validate dialer before using
-	if c.dialer == nil {
-		var err error
-		c.dialer, err = fastdialer.NewDialer(fastdialer.DefaultOptions)
-		if err != nil {
-			return nil, errorutils.NewWithErr(err).WithTag(PkgTag, "fastdialer").Msgf("failed to create new fastdialer") //nolint
-		}
+	if err := c.initDialer(); err != nil {
+		return nil, err
 	}
 	// There is no guarantee that dialed ip is same as ip used by openssl
 	// this is only used to avoid inconsistencies
