@@ -97,7 +97,8 @@ func Upgrade(ctx context.Context, conn net.Conn, protocol Protocol) error {
 	return conn.SetDeadline(time.Time{})
 }
 
-// ContextDialer opens connections; fastdialer and connection pools satisfy it
+// ContextDialer opens connections. *fastdialer.Dialer satisfies it, and it
+// has the same method set as connpool.Dialer.
 type ContextDialer interface {
 	Dial(ctx context.Context, network, address string) (net.Conn, error)
 }
@@ -157,29 +158,38 @@ func (c *lineConn) readLine() (string, error) {
 	return strings.TrimRight(string(line), "\r\n"), nil
 }
 
-// expectCode reads one smtp or ftp reply and checks its code. A reply spans
-// several lines when the code is followed by '-', and ends at "<code> ".
-func (c *lineConn) expectCode(code string) error {
+// readReply reads one smtp or ftp reply and returns its first line. A reply
+// spans several lines when the code is followed by '-', and ends at "<code> ".
+func (c *lineConn) readReply() (string, error) {
 	first, err := c.readLine()
+	if err != nil {
+		return "", err
+	}
+	if len(first) < 4 || first[3] != '-' {
+		return first, nil
+	}
+	code := first[:3]
+	for range maxReplyLines {
+		line, err := c.readLine()
+		if err != nil {
+			return "", err
+		}
+		if line == code || strings.HasPrefix(line, code+" ") {
+			return first, nil
+		}
+	}
+	return "", fmt.Errorf("reply exceeds %d lines", maxReplyLines)
+}
+
+func (c *lineConn) expectCode(code string) error {
+	first, err := c.readReply()
 	if err != nil {
 		return err
 	}
 	if !strings.HasPrefix(first, code) {
 		return unexpectedReply(first)
 	}
-	if !strings.HasPrefix(first, code+"-") {
-		return nil
-	}
-	for range maxReplyLines {
-		line, err := c.readLine()
-		if err != nil {
-			return err
-		}
-		if line == code || strings.HasPrefix(line, code+" ") {
-			return nil
-		}
-	}
-	return fmt.Errorf("reply exceeds %d lines", maxReplyLines)
+	return nil
 }
 
 func (c *lineConn) expectPrefix(prefix string) error {
@@ -191,6 +201,10 @@ func (c *lineConn) expectPrefix(prefix string) error {
 		return unexpectedReply(line)
 	}
 	return nil
+}
+
+func hasPrefixFold(line, prefix string) bool {
+	return len(line) >= len(prefix) && strings.EqualFold(line[:len(prefix)], prefix)
 }
 
 // done fails when the server sent more than the upgrade reply. Those bytes
@@ -215,7 +229,7 @@ func negotiateSMTP(conn net.Conn) error {
 	if err := c.expectCode("220"); err != nil {
 		return err
 	}
-	if err := c.send("EHLO localhost"); err != nil {
+	if err := c.send("EHLO " + ehloDomain(conn)); err != nil {
 		return err
 	}
 	if err := c.expectCode("250"); err != nil {
@@ -230,11 +244,35 @@ func negotiateSMTP(conn net.Conn) error {
 	return c.done()
 }
 
+// ehloDomain names the client by the address literal of its end of the
+// connection (RFC 5321 4.1.3). tlsx has no hostname to offer, and servers
+// that require a fully-qualified name or a literal refuse "localhost".
+func ehloDomain(conn net.Conn) string {
+	tcp, ok := conn.LocalAddr().(*net.TCPAddr)
+	if !ok {
+		return "localhost"
+	}
+	addr := tcp.AddrPort().Addr().Unmap().WithZone("")
+	switch {
+	case addr.Is4():
+		return "[" + addr.String() + "]"
+	case addr.Is6():
+		return "[IPv6:" + addr.String() + "]"
+	}
+	return "localhost"
+}
+
+// IMAP status tokens are case-insensitive (RFC 3501 section 9); the tag is
+// echoed as sent.
 func negotiateIMAP(conn net.Conn) error {
 	const tag = "a001"
 	c := newLineConn(conn)
-	if err := c.expectPrefix("* OK"); err != nil {
+	greeting, err := c.readLine()
+	if err != nil {
 		return err
+	}
+	if !hasPrefixFold(greeting, "* OK") {
+		return unexpectedReply(greeting)
 	}
 	if err := c.send(tag + " STARTTLS"); err != nil {
 		return err
@@ -248,7 +286,7 @@ func negotiateIMAP(conn net.Conn) error {
 		if !strings.HasPrefix(line, tag+" ") {
 			continue
 		}
-		if !strings.HasPrefix(line, tag+" OK") {
+		if !hasPrefixFold(line, tag+" OK") {
 			return unexpectedReply(line)
 		}
 		return c.done()
@@ -272,8 +310,16 @@ func negotiatePOP3(conn net.Conn) error {
 
 func negotiateFTP(conn net.Conn) error {
 	c := newLineConn(conn)
-	if err := c.expectCode("220"); err != nil {
+	greeting, err := c.readReply()
+	// a busy server announces a delay with 120 before the 220 greeting (RFC 959 5.4)
+	if err == nil && strings.HasPrefix(greeting, "120") {
+		greeting, err = c.readReply()
+	}
+	if err != nil {
 		return err
+	}
+	if !strings.HasPrefix(greeting, "220") {
+		return unexpectedReply(greeting)
 	}
 	if err := c.send("AUTH TLS"); err != nil {
 		return err
@@ -336,10 +382,12 @@ func readBER(reader io.Reader, tag byte) ([]byte, error) {
 	if header[0] != tag {
 		return nil, fmt.Errorf("unexpected ber tag 0x%02x, want 0x%02x", header[0], tag)
 	}
-	length := int(header[1])
+	// int64 keeps a four byte length positive on 32-bit builds
+	length := int64(header[1])
 	if length&0x80 != 0 {
 		size := length & 0x7f
-		if size == 0 || size > 2 {
+		// Active Directory encodes every length in four bytes (0x84)
+		if size == 0 || size > 4 {
 			return nil, errors.New("unsupported ber length")
 		}
 		long := make([]byte, size)
@@ -348,7 +396,7 @@ func readBER(reader io.Reader, tag byte) ([]byte, error) {
 		}
 		length = 0
 		for _, b := range long {
-			length = length<<8 | int(b)
+			length = length<<8 | int64(b)
 		}
 	}
 	if length > maxLDAPMessageSize {

@@ -37,6 +37,69 @@ func TestDialerUpgradesToTLS(t *testing.T) {
 	}
 }
 
+// upgradeAgainst runs Upgrade against a server that writes one reply per
+// command read, the first before any read, and passes each command to seen.
+func upgradeAgainst(t *testing.T, protocol starttls.Protocol, replies []string, seen func(command string)) error {
+	t.Helper()
+	address := starttlstest.Serve(t, func(conn net.Conn) {
+		buffer := make([]byte, 512)
+		for i, reply := range replies {
+			if i > 0 {
+				n, err := conn.Read(buffer)
+				if err != nil {
+					return
+				}
+				if seen != nil {
+					seen(string(buffer[:n]))
+				}
+			}
+			if _, err := conn.Write([]byte(reply)); err != nil {
+				return
+			}
+		}
+		// hold the connection so the client fails on content, not on EOF
+		_, _ = conn.Read(buffer)
+	})
+	conn, err := net.Dial("tcp", address)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return starttls.Upgrade(ctx, conn, protocol)
+}
+
+func TestUpgradeAccepts(t *testing.T) {
+	tests := []struct {
+		name     string
+		protocol starttls.Protocol
+		replies  []string
+	}{
+		// RFC 3501 section 9: status tokens are case-insensitive
+		{"imap lowercase status", starttls.IMAP, []string{"* ok hi\r\n", "a001 ok begin tls\r\n"}},
+		// RFC 959 section 5.4: 120 may precede the 220 greeting
+		{"ftp delayed greeting", starttls.FTP, []string{"120-busy\r\n120 ready in 1 minute\r\n220 ready\r\n", "234 go\r\n"}},
+		// Active Directory encodes every length in four bytes
+		{"ldap four byte lengths", starttls.LDAP, []string{"", "\x30\x84\x00\x00\x00\x10\x02\x01\x01\x78\x84\x00\x00\x00\x07\x0a\x01\x00\x04\x00\x04\x00"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, upgradeAgainst(t, tc.protocol, tc.replies, nil))
+		})
+	}
+}
+
+// Servers that require a fully-qualified name or an address literal in EHLO
+// refuse "localhost".
+func TestSMTPIdentifiesWithAddressLiteral(t *testing.T) {
+	commands := make(chan string, 2)
+	err := upgradeAgainst(t, starttls.SMTP, []string{"220 hi\r\n", "250 hi\r\n", "220 go\r\n"}, func(command string) {
+		commands <- command
+	})
+	require.NoError(t, err)
+	require.Equal(t, "EHLO [127.0.0.1]\r\n", <-commands)
+}
+
 func TestUpgradeRejects(t *testing.T) {
 	longLine := strings.Repeat("a", 8192)
 	tests := []struct {
@@ -58,34 +121,15 @@ func TestUpgradeRejects(t *testing.T) {
 		{"ftp refusing", starttls.FTP, []string{"220 hi\r\n", "500 unknown command\r\n"}, `unexpected reply "500 unknown command"`},
 		{"ldap protocol error", starttls.LDAP, []string{"", "\x30\x0c\x02\x01\x01\x78\x07\x0a\x01\x02\x04\x00\x04\x00"}, "server refused starttls with result code [2]"},
 		{"ldap oversized message", starttls.LDAP, []string{"", "\x30\x82\xff\xff"}, "ldap message exceeds"},
+		{"ldap oversized four byte length", starttls.LDAP, []string{"", "\x30\x84\xff\xff\xff\xff"}, "ldap message exceeds"},
+		{"ldap five byte length", starttls.LDAP, []string{"", "\x30\x85\x00\x00\x00\x00\x0c"}, "unsupported ber length"},
 		{"ldap not ldap", starttls.LDAP, []string{"", "HTTP/1.1 400 Bad Request\r\n"}, "unexpected ber tag"},
 		{"postgres without tls", starttls.Postgres, []string{"", "N"}, "server does not support tls"},
 		{"postgres error reply", starttls.Postgres, []string{"", "E"}, "unexpected reply 0x45"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			address := starttlstest.Serve(t, func(conn net.Conn) {
-				buffer := make([]byte, 512)
-				for i, reply := range tc.replies {
-					if i > 0 {
-						if _, err := conn.Read(buffer); err != nil {
-							return
-						}
-					}
-					if _, err := conn.Write([]byte(reply)); err != nil {
-						return
-					}
-				}
-				// hold the connection so the client fails on content, not on EOF
-				_, _ = conn.Read(buffer)
-			})
-			conn, err := net.Dial("tcp", address)
-			require.NoError(t, err)
-			defer func() { _ = conn.Close() }()
-
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			err = starttls.Upgrade(ctx, conn, tc.protocol)
+			err := upgradeAgainst(t, tc.protocol, tc.replies, nil)
 			require.ErrorContains(t, err, tc.want)
 			require.ErrorContains(t, err, "starttls: "+string(tc.protocol))
 		})
