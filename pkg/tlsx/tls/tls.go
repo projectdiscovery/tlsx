@@ -120,7 +120,7 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 		return nil, errorutil.NewWithErr(err).Msgf("failed to connect got cfg error") //nolint
 	}
 
-	ctx := context.Background()
+	ctx := options.BaseContext()
 	if c.options.Timeout != 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(c.options.Timeout)*time.Second)
@@ -266,7 +266,7 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 	}
 
 	// setup connection pool
-	pool, err := connpool.NewOneTimePool(context.Background(), address, threads)
+	pool, err := connpool.NewOneTimePool(options.BaseContext(), address, threads)
 	if err != nil {
 		return enumeratedCiphers, errorutil.NewWithErr(err).Msgf("failed to setup connection pool") //nolint
 	}
@@ -288,7 +288,7 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 		ciphersCh = make(chan string)
 	)
 	enumerate := func(v string) {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Second)
+		ctx, cancel := context.WithTimeout(options.BaseContext(), time.Duration(timeout)*time.Second)
 		defer cancel()
 
 		baseConn, err := pool.Acquire(ctx)
@@ -333,6 +333,9 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 		}()
 	}
 	for _, v := range toEnumerate {
+		if options.BaseContext().Err() != nil {
+			break
+		}
 		ciphersCh <- v
 	}
 	close(ciphersCh)
@@ -358,9 +361,12 @@ func (c *Client) EnumerateGroups(hostname, ip, port string, options clients.Conn
 
 	enumeratedGroups := []string{}
 	for _, name := range SupportedTLSGroups {
+		if options.BaseContext().Err() != nil {
+			break
+		}
 		config := baseCfg.Clone()
 		config.CurvePreferences = []tls.CurveID{tlsGroups[name]}
-		if c.negotiatesGroup(hostname, ip, port, config) {
+		if c.negotiatesGroup(options.BaseContext(), hostname, ip, port, config) {
 			enumeratedGroups = append(enumeratedGroups, name)
 		}
 	}
@@ -370,14 +376,14 @@ func (c *Client) EnumerateGroups(hostname, ip, port string, options clients.Conn
 // negotiatesGroup reports whether a handshake with config ends on the single
 // group it offers. A handshake can succeed without it, e.g. on a static RSA
 // key exchange.
-func (c *Client) negotiatesGroup(hostname, ip, port string, config *tls.Config) bool {
+func (c *Client) negotiatesGroup(parent context.Context, hostname, ip, port string, config *tls.Config) bool {
 	// Clamp locally instead of mutating c.options: scan workers share one
 	// *clients.Options, so writing defaults here would race between hosts.
 	timeout := c.options.Timeout
 	if timeout <= 0 {
 		timeout = 5
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Second)
+	ctx, cancel := context.WithTimeout(parent, time.Duration(timeout)*time.Second)
 	defer cancel()
 
 	rawConn, err := clients.GetConn(ctx, hostname, ip, port, c.options)

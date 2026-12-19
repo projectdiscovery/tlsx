@@ -131,7 +131,7 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 		return nil, errorutil.NewWithErr(err).Msgf("failed to create ztls config") //nolint
 	}
 
-	ctx := context.Background()
+	ctx := options.BaseContext()
 	if c.options.Timeout != 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(c.options.Timeout)*time.Second)
@@ -257,7 +257,7 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 	}
 
 	// setup connection pool
-	pool, err := connpool.NewOneTimePool(context.Background(), address, threads)
+	pool, err := connpool.NewOneTimePool(options.BaseContext(), address, threads)
 	if err != nil {
 		return enumeratedCiphers, errorutil.NewWithErr(err).Msgf("failed to setup connection pool") //nolint
 	}
@@ -286,7 +286,7 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 		ciphersCh = make(chan string)
 	)
 	enumerate := func(v string) {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Second)
+		ctx, cancel := context.WithTimeout(options.BaseContext(), time.Duration(timeout)*time.Second)
 		defer cancel()
 
 		baseConn, err := pool.Acquire(ctx)
@@ -333,6 +333,9 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 		}()
 	}
 	for _, v := range toEnumerate {
+		if options.BaseContext().Err() != nil {
+			break
+		}
 		ciphersCh <- v
 	}
 	close(ciphersCh)
