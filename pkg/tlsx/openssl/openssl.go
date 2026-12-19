@@ -190,7 +190,7 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 			}
 		}()
 	}
-	return enumeratedCiphers, nil
+	return enumeratedCiphers, options.BaseContext().Err()
 }
 
 // SupportedTLSVersions is meaningless here but necessary due to the interface system implemented

@@ -263,7 +263,7 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 	}
 	pool.Dialer = c.options.Dialer()
 	go func() {
-		if err := pool.Run(); err != nil && !errors.Is(err, context.Canceled) {
+		if err := pool.Run(); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 			gologger.Error().Msgf("tlsx: ztls: failed to run connection pool: %v", err)
 		}
 	}()
@@ -342,7 +342,8 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 	wg.Wait()
 
 	sort.Strings(enumeratedCiphers)
-	return enumeratedCiphers, nil
+	// a cancelled context leaves the list partial, so report why
+	return enumeratedCiphers, options.BaseContext().Err()
 }
 
 // SupportedTLSVersions returns the list of ztls library supported tls versions

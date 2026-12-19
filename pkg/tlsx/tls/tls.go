@@ -272,7 +272,7 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 	}
 	pool.Dialer = c.options.Dialer()
 	go func() {
-		if err := pool.Run(); err != nil && !errors.Is(err, context.Canceled) {
+		if err := pool.Run(); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 			gologger.Error().Msgf("tlsx: ctls: failed to run connection pool: %v", err)
 		}
 	}()
@@ -342,7 +342,8 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 	wg.Wait()
 
 	sort.Strings(enumeratedCiphers)
-	return enumeratedCiphers, nil
+	// a cancelled context leaves the list partial, so report why
+	return enumeratedCiphers, options.BaseContext().Err()
 }
 
 // SupportedTLSVersions returns the list of standard tls library supported tls versions
@@ -370,7 +371,7 @@ func (c *Client) EnumerateGroups(hostname, ip, port string, options clients.Conn
 			enumeratedGroups = append(enumeratedGroups, name)
 		}
 	}
-	return enumeratedGroups, nil
+	return enumeratedGroups, options.BaseContext().Err()
 }
 
 // negotiatesGroup reports whether a handshake with config ends on the single

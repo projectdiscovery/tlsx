@@ -155,7 +155,10 @@ func (s *Service) ConnectWithOptions(host, ip, port string, options clients.Conn
 
 	if s.options.Jarm {
 		port, _ := strconv.Atoi(port)
-		jarmhash, err := jarm.HashWithDialer(s.options.Dialer(), host, port, s.options.Timeout)
+		jarmhash, err := jarm.HashWithDialerContext(options.BaseContext(), s.options.Dialer(), host, port, s.options.Timeout)
+		if ctxErr := options.BaseContext().Err(); ctxErr != nil {
+			return resp, ctxErr
+		}
 		if err != nil {
 			return resp, err
 		}
@@ -185,6 +188,10 @@ func (s *Service) ConnectWithOptions(host, ip, port string, options clients.Conn
 			supportedTlsCiphers = append(supportedTlsCiphers, clients.TlsCiphers{Version: supportedTlsVersion, Ciphers: cipherTypes})
 		}
 		resp.TlsCiphers = supportedTlsCiphers
+	}
+	// the enumerations above stop early on cancellation, so their results may be partial
+	if ctxErr := options.BaseContext().Err(); ctxErr != nil {
+		return resp, ctxErr
 	}
 	return resp, nil
 }

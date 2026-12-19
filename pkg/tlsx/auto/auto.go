@@ -122,7 +122,7 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 	}
 
 	//Dedupe and return
-	return sliceutil.Dedupe(ciphersFound), nil
+	return sliceutil.Dedupe(ciphersFound), options.BaseContext().Err()
 }
 
 // EnumerateGroups enumerates key exchange groups with ctls, the only engine

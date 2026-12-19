@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/clients"
+	"github.com/projectdiscovery/tlsx/pkg/tlsx/jarm"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/tls"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/ztls"
 	"github.com/stretchr/testify/require"
@@ -26,7 +28,9 @@ func newSilentServer(t *testing.T) (host, port string) {
 	require.NoError(t, err)
 	var mu sync.Mutex
 	var conns []net.Conn
+	acceptDone := make(chan struct{})
 	go func() {
+		defer close(acceptDone)
 		for {
 			conn, err := ln.Accept()
 			if err != nil {
@@ -40,6 +44,8 @@ func newSilentServer(t *testing.T) (host, port string) {
 	}()
 	t.Cleanup(func() {
 		_ = ln.Close()
+		// wait for the accept loop so no connection is registered after the sweep
+		<-acceptDone
 		mu.Lock()
 		defer mu.Unlock()
 		for _, conn := range conns {
@@ -130,4 +136,78 @@ func newClient(mode string, options *clients.Options) (clients.Implementation, e
 		return ztls.New(options)
 	}
 	return tls.New(options)
+}
+
+// TestEnumerationReportsCancellation checks that an enumeration cut short by
+// the context says so, instead of returning a partial list as a success.
+func TestEnumerationReportsCancellation(t *testing.T) {
+	dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+	require.NoError(t, err)
+	defer dialer.Close()
+
+	host, port := newSilentServer(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	opts := clients.ConnectOptions{
+		VersionTLS:  "tls12",
+		CipherLevel: []clients.CipherSecLevel{clients.All},
+		EnumMode:    clients.Cipher,
+		Context:     ctx,
+	}
+	for _, mode := range []string{"ctls", "ztls"} {
+		t.Run(mode, func(t *testing.T) {
+			client, err := newClient(mode, &clients.Options{Timeout: 30, CipherConcurrency: 1, Fastdialer: dialer})
+			require.NoError(t, err)
+			_, err = client.EnumerateCiphers(host, host, port, opts)
+			require.ErrorIs(t, err, context.Canceled)
+		})
+	}
+	t.Run("ctls groups", func(t *testing.T) {
+		client, err := tls.New(&clients.Options{Timeout: 30, Fastdialer: dialer})
+		require.NoError(t, err)
+		_, err = client.EnumerateGroups(host, host, port, opts)
+		require.ErrorIs(t, err, context.Canceled)
+	})
+}
+
+// TestEnumerationWithoutContextSucceeds checks that a finished enumeration
+// with no context still returns a nil error.
+func TestEnumerationWithoutContextSucceeds(t *testing.T) {
+	dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+	require.NoError(t, err)
+	defer dialer.Close()
+
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer server.Close()
+	u, err := url.Parse(server.URL)
+	require.NoError(t, err)
+
+	client, err := tls.New(&clients.Options{Timeout: 5, Fastdialer: dialer})
+	require.NoError(t, err)
+	ciphers, err := client.EnumerateCiphers(u.Hostname(), u.Hostname(), u.Port(), clients.ConnectOptions{
+		VersionTLS:  "tls12",
+		CipherLevel: []clients.CipherSecLevel{clients.All},
+		EnumMode:    clients.Cipher,
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, ciphers)
+}
+
+// TestJarmContextStopsProbes checks that cancelling the context ends a JARM
+// probe that is waiting on a server that never answers.
+func TestJarmContextStopsProbes(t *testing.T) {
+	dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+	require.NoError(t, err)
+	defer dialer.Close()
+
+	host, portStr := newSilentServer(t)
+	port, err := strconv.Atoi(portStr)
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err = jarm.HashWithDialerContext(ctx, dialer, host, port, 30)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Less(t, time.Since(start), 5*time.Second, "the JARM probe waited for the timeout")
 }
