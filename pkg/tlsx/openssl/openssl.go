@@ -66,7 +66,7 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 	if timeout < 3 {
 		timeout = 3
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Second)
+	ctx, cancel := context.WithTimeout(options.BaseContext(), time.Duration(timeout)*time.Second)
 	defer cancel()
 
 	// validate dialer before using
@@ -174,11 +174,14 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 	}
 
 	for _, v := range toEnumerate {
+		if options.BaseContext().Err() != nil {
+			break
+		}
 		func() {
 			opensslOpts.Cipher = []string{v}
 			stats.IncrementOpensslTLSConnections()
 
-			ctx, cancel := context.WithTimeout(context.TODO(), time.Duration(timeout)*time.Second)
+			ctx, cancel := context.WithTimeout(options.BaseContext(), time.Duration(timeout)*time.Second)
 			defer cancel()
 
 			if resp, errx := getResponse(ctx, opensslOpts, false); errx == nil && resp.Session.Cipher != "0000" {
@@ -187,7 +190,7 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 			}
 		}()
 	}
-	return enumeratedCiphers, nil
+	return enumeratedCiphers, options.BaseContext().Err()
 }
 
 // SupportedTLSVersions is meaningless here but necessary due to the interface system implemented
