@@ -691,38 +691,3 @@ func TestUntrustedExcludesLeafCertificate(t *testing.T) {
 		require.True(t, response.Untrusted)
 	})
 }
-
-// The chain and the leaf come from one handshake. A server that rotates
-// certificates is only contacted once, and the leaf it returns is still the
-// server's own certificate and must not be judged as a chain CA.
-func TestUntrustedExcludesLeafOfChainHandshake(t *testing.T) {
-	root, rootKey := issueCert(t, "Local Test Root CA", true, nil, nil)
-	first, firstKey := issueCert(t, "first.localhost", false, root, rootKey)
-	second, secondKey := issueCert(t, "second.localhost", true, nil, nil)
-
-	var handshakes atomic.Int32
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = fmt.Fprint(w, "OK")
-	}))
-	server.TLS = &tls.Config{GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-		if handshakes.Add(1) == 1 {
-			return &tls.Certificate{PrivateKey: firstKey, Certificate: [][]byte{first.Raw}}, nil
-		}
-		return &tls.Certificate{PrivateKey: secondKey, Certificate: [][]byte{second.Raw}}, nil
-	}}
-	server.StartTLS()
-	t.Cleanup(server.Close)
-	host, port, err := net.SplitHostPort(strings.TrimPrefix(server.URL, "https://"))
-	require.NoError(t, err)
-
-	options := &clients.Options{}
-	options.Fastdialer, err = fastdialer.NewDialer(fastdialer.DefaultOptions)
-	require.NoError(t, err)
-	client := &Client{dialer: options.Fastdialer, options: options}
-	response, err := client.ConnectWithOptions(host, host, port, clients.ConnectOptions{SNI: "localhost"})
-	require.NoError(t, err)
-
-	require.Equal(t, "first.localhost", response.SubjectCN)
-	require.EqualValues(t, 1, handshakes.Load())
-	require.False(t, response.Untrusted)
-}

@@ -118,6 +118,11 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 		ServerName:          opensslOpts.ServerName,
 		ClientCertRequired:  &resp.ClientCertRequired,
 	}
+	// s_client lists the server's own certificate first, while ctls and ztls
+	// hand IsUntrustedCA the intermediates only (PeerCertificates[1:] and
+	// zcrypto's Certificates[1:]). The predicate asks whether the chain carries
+	// a self-signed CA that is not a known root, so a self-signed leaf must not
+	// count: -un has to answer the same on all three backends.
 	certs := deduplicateCertificates(resp.AllCerts)
 	chainCerts := certificatesWithoutLeaf(certs, resp.AllCerts[0])
 	response.Untrusted = clients.IsUntrustedCA(chainCerts)
