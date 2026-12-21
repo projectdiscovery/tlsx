@@ -2,6 +2,7 @@ package clients
 
 import (
 	"bytes"
+	"context"
 	"crypto/md5"
 	"crypto/sha1"
 	"crypto/sha256"
@@ -607,6 +608,19 @@ type ConnectOptions struct {
 	Ciphers     []string
 	CipherLevel []CipherSecLevel // Only used in cipher enum mode
 	EnumMode    EnumMode         // Enumeration Mode (version or ciphers)
+	// Context, when set, bounds the dial, the handshake and any enumeration
+	// of the connection, so a caller can cancel them. Nil means
+	// context.Background().
+	Context context.Context
+}
+
+// BaseContext returns the Context of the options, or context.Background()
+// when it is not set.
+func (o ConnectOptions) BaseContext() context.Context {
+	if o.Context != nil {
+		return o.Context
+	}
+	return context.Background()
 }
 
 // ParseASN1DNSequenceWithZpkixOrDefault return the parsed value of ASN1DNSequence or a default string value
