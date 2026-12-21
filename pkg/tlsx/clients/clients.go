@@ -96,6 +96,8 @@ type Options struct {
 	// StartTLS is the plaintext protocol to upgrade before the tls handshake
 	// (smtp, imap, pop3, ftp, ldap, postgres)
 	StartTLS string
+	// QUIC scans tls over quic (udp) instead of tcp (ctls scan mode only)
+	QUIC bool
 	// ALPN is the list of application protocols to offer with ALPN (ctls and ztls scan modes)
 	ALPN goflags.StringSlice
 	// CACertificate is the CA certificate for connection
@@ -221,6 +223,8 @@ type Response struct {
 	Error string `json:"error,omitempty"`
 	// StartTLS is the plaintext protocol that was upgraded before the handshake
 	StartTLS string `json:"starttls,omitempty"`
+	// QUICVersion is the quic version the handshake ran in, when scanned over quic
+	QUICVersion string `json:"quic_version,omitempty"`
 	// Version is the tls version responded by the server
 	Version string `json:"tls_version,omitempty"`
 	// Cipher is the cipher for the tls request

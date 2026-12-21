@@ -68,6 +68,7 @@ func readFlags(args ...string) error {
 	flagSet.CreateGroup("scan-mode", "Scan-Mode",
 		flagSet.StringVarP(&options.ScanMode, "scan-mode", "sm", "auto", "tls connection mode to use ("+strings.Join(availableScanModes, ", ")+")"),
 		flagSet.StringVar(&options.StartTLS, "starttls", "", "plaintext protocol to upgrade with starttls before the tls handshake ("+starttls.Names()+")"),
+		flagSet.BoolVar(&options.QUIC, "quic", false, "scan tls over quic (udp) instead of tcp, as used by http/3 (ctls scan mode)"),
 		flagSet.BoolVarP(&options.CertsOnly, "pre-handshake", "ps", false, "enable pre-handshake tls connection (early termination) using ztls"),
 		flagSet.BoolVarP(&options.ScanAllIPs, "scan-all-ips", "sa", false, "scan all ips for a host (default false)"),
 		flagSet.StringSliceVarP(&options.IPVersion, "ip-version", "iv", nil, "ip version to use (4, 6) (default 4)", goflags.NormalizedStringSliceOptions),

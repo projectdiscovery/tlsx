@@ -29,6 +29,32 @@ type groupEnumerator interface {
 	EnumerateGroups(hostname, ip, port string, options clients.ConnectOptions) ([]string, error)
 }
 
+// validateQUIC refuses options that have no quic implementation, so they
+// fail loudly instead of silently scanning over tcp.
+func validateQUIC(options *clients.Options) error {
+	unsupported := ""
+	switch {
+	case options.ScanMode == "ztls" || options.ScanMode == "openssl":
+		return errkit.Newf("quic is only supported with ctls scan mode, got %v", options.ScanMode)
+	case options.StartTLS != "":
+		unsupported = "starttls"
+	case options.Proxy != "":
+		unsupported = "proxy"
+	case options.Jarm:
+		unsupported = "jarm"
+	case options.TlsVersionsEnum:
+		unsupported = "version-enum"
+	case options.TlsCiphersEnum:
+		unsupported = "cipher-enum"
+	case options.TlsGroupsEnum:
+		unsupported = "group-enum"
+	}
+	if unsupported != "" {
+		return errkit.Newf("%v is not supported with quic", unsupported)
+	}
+	return nil
+}
+
 // New creates a new tlsx service module
 func New(options *clients.Options) (*Service, error) {
 	// other backends don't support restricting key exchange groups, and auto
@@ -44,6 +70,14 @@ func New(options *clients.Options) (*Service, error) {
 		if normalized := string(protocol); options.StartTLS != normalized {
 			options.StartTLS = normalized
 		}
+	}
+	if options.QUIC {
+		if err := validateQUIC(options); err != nil {
+			return nil, err
+		}
+		// auto would fall back to engines that only speak tcp and report the
+		// tcp endpoint as if it were the quic one
+		options.ScanMode = "ctls"
 	}
 
 	service := &Service{

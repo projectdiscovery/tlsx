@@ -16,6 +16,7 @@ require (
 	github.com/projectdiscovery/mapcidr v1.1.97
 	github.com/projectdiscovery/retryablehttp-go v1.3.39
 	github.com/projectdiscovery/utils v0.12.0
+	github.com/quic-go/quic-go v0.67.0
 	github.com/rs/xid v1.6.0
 	github.com/stretchr/testify v1.12.1
 	github.com/tylertreat/BoomFilters v0.0.0-20250630160909-db6545748bc4
