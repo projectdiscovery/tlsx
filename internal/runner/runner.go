@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"net/url"
 	"os"
@@ -283,10 +284,10 @@ func (r *Runner) Execute() error {
 		wg.Add(1)
 		go r.processInputElementWorker(ctx, inputs, wg)
 	}
-	// Queue inputs
-	if err := r.normalizeAndQueueInputs(inputs); err != nil {
-		gologger.Error().Msgf("Could not normalize queue inputs: %s", err)
-	}
+	// Queue inputs. A list that cannot be read to the end still leaves the
+	// targets read before the failure to scan, so the error is kept and
+	// returned once the workers are done.
+	queueErr := r.normalizeAndQueueInputs(inputs)
 
 	close(inputs)
 	wg.Wait()
@@ -296,6 +297,9 @@ func (r *Runner) Execute() error {
 		gologger.Info().Msgf("Connections made using crypto/tls: %d, zcrypto/tls: %d, openssl: %d", stats.LoadCryptoTLSConnections(), stats.LoadZcryptoTLSConnections(), stats.LoadOpensslTLSConnections())
 	}
 
+	if queueErr != nil {
+		return errkit.Wrap(queueErr, "could not read the input list")
+	}
 	return nil
 }
 
@@ -465,6 +469,32 @@ func (r *Runner) reversePtrSNI(host string) string {
 	return strings.TrimSuffix(dnsData.PTR[0], ".")
 }
 
+// maxInputLineSize is the longest input line that is read whole. Machine
+// generated lists of comma separated targets pass bufio's default 64 KiB
+// token size; a line past this limit is reported instead of skipped.
+const maxInputLineSize = 1 << 20
+
+// inputScanBufferSize leaves room after a line of maxInputLineSize bytes for
+// its line ending, which bufio must buffer to see where the line ends.
+const inputScanBufferSize = maxInputLineSize + 2
+
+// queueLines queues every non-empty line of reader as a target, and reports a
+// line past maxInputLineSize rather than skipping it.
+func (r *Runner) queueLines(reader io.Reader, inputs chan taskInput) error {
+	scanner := bufio.NewScanner(reader)
+	scanner.Buffer(make([]byte, 0, bufio.MaxScanTokenSize), inputScanBufferSize)
+	for scanner.Scan() {
+		text := scanner.Text()
+		if len(text) > maxInputLineSize {
+			return errkit.Newf("input line too long (%d bytes, limit %d)", len(text), maxInputLineSize)
+		}
+		if text != "" {
+			r.processCommaSeparatedTargets(text, inputs)
+		}
+	}
+	return scanner.Err()
+}
+
 // normalizeAndQueueInputs normalizes the inputs and queues them for execution
 func (r *Runner) normalizeAndQueueInputs(inputs chan taskInput) error {
 	// Process Normal Inputs
@@ -483,24 +513,12 @@ func (r *Runner) normalizeAndQueueInputs(inputs chan taskInput) error {
 			}
 		}()
 
-		scanner := bufio.NewScanner(file)
-		for scanner.Scan() {
-			if text := scanner.Text(); text != "" {
-				r.processCommaSeparatedTargets(text, inputs)
-			}
-		}
-		if err := scanner.Err(); err != nil {
+		if err := r.queueLines(file, inputs); err != nil {
 			return errkit.Wrap(err, "could not read input file")
 		}
 	}
 	if r.hasStdin {
-		scanner := bufio.NewScanner(os.Stdin)
-		for scanner.Scan() {
-			if text := scanner.Text(); text != "" {
-				r.processCommaSeparatedTargets(text, inputs)
-			}
-		}
-		if err := scanner.Err(); err != nil {
+		if err := r.queueLines(os.Stdin, inputs); err != nil {
 			return errkit.Wrap(err, "could not read stdin")
 		}
 	}
