@@ -140,3 +140,14 @@ func TestNewRejectsOptionsQUICCannotHonor(t *testing.T) {
 		})
 	}
 }
+
+// -quic forces ctls, so options that need ctls must work from the default
+// auto scan mode too.
+func TestConnectQUICWithTLSGroups(t *testing.T) {
+	host, port := newQUICServer(t, "h3")
+	service := newQUICService(t, &clients.Options{ScanMode: "auto", TLSGroups: []string{"CurveP256"}, Timeout: 5})
+
+	response, err := service.ConnectWithOptions(host, host, port, clients.ConnectOptions{SNI: quicCommonName})
+	require.NoError(t, err)
+	require.Equal(t, "CurveP256", response.KeyExchange)
+}

@@ -57,6 +57,14 @@ func validateQUIC(options *clients.Options) error {
 
 // New creates a new tlsx service module
 func New(options *clients.Options) (*Service, error) {
+	if options.QUIC {
+		if err := validateQUIC(options); err != nil {
+			return nil, err
+		}
+		// auto would fall back to engines that only speak tcp and report the
+		// tcp endpoint as if it were the quic one
+		options.ScanMode = "ctls"
+	}
 	// other backends don't support restricting key exchange groups, and auto
 	// mode could silently fall back to an unrestricted handshake
 	if len(options.TLSGroups) > 0 && options.ScanMode != "ctls" && options.ScanMode != "" {
@@ -71,15 +79,6 @@ func New(options *clients.Options) (*Service, error) {
 			options.StartTLS = normalized
 		}
 	}
-	if options.QUIC {
-		if err := validateQUIC(options); err != nil {
-			return nil, err
-		}
-		// auto would fall back to engines that only speak tcp and report the
-		// tcp endpoint as if it were the quic one
-		options.ScanMode = "ctls"
-	}
-
 	service := &Service{
 		options: options,
 	}
