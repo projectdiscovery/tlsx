@@ -93,6 +93,16 @@ func (r *Runner) validateOptions() error {
 			return errkit.Newf("invalid port %q (expected a number between 1 and 65535)", port)
 		}
 	}
+	for _, resolver := range r.options.Resolvers {
+		// -r takes a file or a comma separated list, so a path that could not
+		// be read arrives here as the path itself
+		if isResolverFilePath(resolver) {
+			return errkit.Newf("could not read resolvers file %q", resolver)
+		}
+		if !isValidResolver(resolver) {
+			return errkit.Newf("invalid resolver %q (expected an ip, ip:port, host:port, or a udp:, tcp:, dot: or doh: value)", resolver)
+		}
+	}
 	if r.options.CertsOnly && (r.options.ScanMode != "ztls" && r.options.ScanMode != "auto") {
 		return errkit.New("scan-mode must be ztls or auto with certs-only option")
 	}
