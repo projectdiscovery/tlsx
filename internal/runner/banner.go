@@ -47,6 +47,11 @@ func (r *Runner) validateOptions() error {
 	if r.options.Timeout <= 0 {
 		r.options.Timeout = 5
 	}
+	switch r.options.ScanMode {
+	case "", "ctls", "ztls", "openssl", "auto":
+	default:
+		return errkit.Newf("scan mode %v not supported (supported: ctls, ztls, openssl, auto)", r.options.ScanMode)
+	}
 	if r.options.StartTLS != "" {
 		protocol, err := starttls.Parse(r.options.StartTLS)
 		if err != nil {
@@ -98,6 +103,14 @@ func (r *Runner) validateOptions() error {
 	}
 	if r.options.CertsOnly || r.options.Ja3 || r.options.Ja3s {
 		r.options.ScanMode = "ztls" // force setting ztls when using certs-only
+	}
+	if r.options.QUIC {
+		switch r.options.ScanMode {
+		case "", "auto":
+			r.options.ScanMode = "ctls"
+		case "ztls", "openssl":
+			return errkit.Newf("quic is only supported with ctls scan mode, got %v", r.options.ScanMode)
+		}
 	}
 	if len(r.options.TLSGroups) > 0 && r.options.ScanMode != "ctls" {
 		return errkit.New("tls-groups can only be used with ctls scan mode (-sm ctls)")

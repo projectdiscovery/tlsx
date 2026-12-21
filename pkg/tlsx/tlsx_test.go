@@ -106,9 +106,10 @@ func TestNewScanMode(t *testing.T) {
 	// Cleanup, not defer: the parallel subtests run after this function returns.
 	t.Cleanup(dialer.Close)
 
-	// The empty mode keeps its historical ctls default.
-	valid := map[string]string{"": "ctls", "ctls": "ctls", "ztls": "ztls", "openssl": "openssl", "auto": "auto"}
-	for mode, want := range valid {
+	// The empty mode keeps its historical ctls default without mutating the
+	// shared options, so concurrent New calls only read the field.
+	valid := []string{"", "ctls", "ztls", "openssl", "auto"}
+	for _, mode := range valid {
 		t.Run(strconv.Quote(mode), func(t *testing.T) {
 			t.Parallel()
 
@@ -123,8 +124,8 @@ func TestNewScanMode(t *testing.T) {
 				t.Fatalf("New() error = %v, want nil", err)
 			}
 
-			if opts.ScanMode != want {
-				t.Errorf("ScanMode after New() = %q, want %q", opts.ScanMode, want)
+			if opts.ScanMode != mode {
+				t.Errorf("ScanMode after New() = %q, want it unchanged", opts.ScanMode)
 			}
 		})
 	}
