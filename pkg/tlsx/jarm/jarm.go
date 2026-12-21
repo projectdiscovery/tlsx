@@ -61,7 +61,7 @@ func HashWithDialerContext(ctx context.Context, dialer connpool.Dialer, host str
 				return
 			}
 			// unblock the write and read below as soon as ctx is done
-			stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
+			stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 			defer stop()
 			_ = conn.SetWriteDeadline(time.Now().Add(timeout))
 			_, err = conn.Write(gojarm.BuildProbe(probe))

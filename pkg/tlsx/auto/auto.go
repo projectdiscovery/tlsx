@@ -92,8 +92,14 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 				opensslErr = nil
 			}
 			retryCounter++
+			if stopErr := stopped(); stopErr != nil {
+				return nil, stopErr
+			}
 		}
 		errStack = multierr.Combine(errStack, err, ztlsErr, opensslErr)
+	}
+	if stopErr := stopped(); stopErr != nil {
+		return nil, stopErr
 	}
 	return nil, errStack
 }

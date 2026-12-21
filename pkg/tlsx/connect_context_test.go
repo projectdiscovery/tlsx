@@ -15,6 +15,7 @@ import (
 	"github.com/projectdiscovery/tlsx/pkg/tlsx"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/clients"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/jarm"
+	"github.com/projectdiscovery/tlsx/pkg/tlsx/openssl"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/tls"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/ztls"
 	"github.com/stretchr/testify/require"
@@ -65,8 +66,11 @@ func TestConnectContextStopsHandshake(t *testing.T) {
 	defer dialer.Close()
 
 	host, port := newSilentServer(t)
-	for _, mode := range []string{"ctls", "ztls", "auto"} {
+	for _, mode := range []string{"ctls", "ztls", "auto", "openssl"} {
 		t.Run(mode, func(t *testing.T) {
+			if mode == "openssl" && !openssl.IsAvailable() {
+				t.Skip("openssl binary not available")
+			}
 			service, err := tlsx.New(&clients.Options{ScanMode: mode, Retries: 3, Timeout: 30, Fastdialer: dialer})
 			require.NoError(t, err)
 
@@ -75,6 +79,7 @@ func TestConnectContextStopsHandshake(t *testing.T) {
 			start := time.Now()
 			_, err = service.ConnectContext(ctx, host, host, port)
 			require.Error(t, err)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
 			require.Less(t, time.Since(start), 5*time.Second, "the cancelled connection waited for the timeout")
 		})
 	}
@@ -89,20 +94,24 @@ func TestConnectContextStopsCipherEnumeration(t *testing.T) {
 	defer dialer.Close()
 
 	host, port := newSilentServer(t)
-	for _, mode := range []string{"ctls", "ztls"} {
+	for _, mode := range []string{"ctls", "ztls", "openssl"} {
 		t.Run(mode, func(t *testing.T) {
+			if mode == "openssl" && !openssl.IsAvailable() {
+				t.Skip("openssl binary not available")
+			}
 			client, err := newClient(mode, &clients.Options{Timeout: 30, CipherConcurrency: 1, Fastdialer: dialer})
 			require.NoError(t, err)
 
 			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 			defer cancel()
 			start := time.Now()
-			_, _ = client.EnumerateCiphers(host, host, port, clients.ConnectOptions{
+			_, err = client.EnumerateCiphers(host, host, port, clients.ConnectOptions{
 				VersionTLS:  "tls12",
 				CipherLevel: []clients.CipherSecLevel{clients.All},
 				EnumMode:    clients.Cipher,
 				Context:     ctx,
 			})
+			require.ErrorIs(t, err, context.DeadlineExceeded)
 			require.Less(t, time.Since(start), 5*time.Second, "cipher enumeration kept going after the context was cancelled")
 		})
 	}
@@ -135,7 +144,76 @@ func newClient(mode string, options *clients.Options) (clients.Implementation, e
 	if mode == "ztls" {
 		return ztls.New(options)
 	}
+	if mode == "openssl" {
+		return openssl.New(options)
+	}
 	return tls.New(options)
+}
+
+// newFailThenSilentServer closes the first connections so ctls and ztls fail
+// fast, then keeps later connections open without answering so openssl waits
+// for the context.
+func newFailThenSilentServer(t *testing.T, failCount int) (host, port string) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	var mu sync.Mutex
+	var conns []net.Conn
+	acceptDone := make(chan struct{})
+	go func() {
+		defer close(acceptDone)
+		accepted := 0
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			accepted++
+			if accepted <= failCount {
+				_ = conn.Close()
+				continue
+			}
+			mu.Lock()
+			conns = append(conns, conn)
+			mu.Unlock()
+			go func() { _, _ = conn.Read(make([]byte, 64<<10)) }()
+		}
+	}()
+	t.Cleanup(func() {
+		_ = ln.Close()
+		<-acceptDone
+		mu.Lock()
+		defer mu.Unlock()
+		for _, conn := range conns {
+			_ = conn.Close()
+		}
+	})
+	host, port, err = net.SplitHostPort(ln.Addr().String())
+	require.NoError(t, err)
+	return host, port
+}
+
+// TestAutoReportsContextAfterOpenSSL checks that automatic mode returns the
+// context error when cancellation ends its last openssl attempt.
+func TestAutoReportsContextAfterOpenSSL(t *testing.T) {
+	if !openssl.IsAvailable() {
+		t.Skip("openssl binary not available")
+	}
+	dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+	require.NoError(t, err)
+	defer dialer.Close()
+
+	host, port := newFailThenSilentServer(t, 2)
+	service, err := tlsx.New(&clients.Options{ScanMode: "auto", Retries: 1, Timeout: 30, Fastdialer: dialer})
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err = service.ConnectContext(ctx, host, host, port)
+	require.Error(t, err)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Less(t, time.Since(start), 5*time.Second, "the cancelled connection waited for the timeout")
 }
 
 // TestEnumerationReportsCancellation checks that an enumeration cut short by
