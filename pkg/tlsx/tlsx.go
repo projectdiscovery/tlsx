@@ -4,6 +4,7 @@ import (
 	"context"
 	"sort"
 	"strconv"
+	"sync"
 
 	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/auto"
@@ -96,8 +97,15 @@ func resolveScanMode(options *clients.Options) (string, error) {
 	return mode, nil
 }
 
+// newMu guards the options fields New fills in, so concurrent callers can
+// share one *clients.Options.
+var newMu sync.Mutex
+
 // New creates a new tlsx service module
 func New(options *clients.Options) (*Service, error) {
+	newMu.Lock()
+	defer newMu.Unlock()
+
 	if options.QUIC {
 		// before the scan mode, so a ztls-only option is named instead of ztls
 		if err := ValidateQUIC(options); err != nil {

@@ -265,6 +265,37 @@ func TestNewConcurrentSharedQUICOptions(t *testing.T) {
 	require.Equal(t, "auto", options.ScanMode)
 }
 
+// New fills in a missing dialer itself, and concurrent callers that share one
+// Options must not race on that write.
+func TestNewConcurrentSharedQUICOptionsAllocatesDialer(t *testing.T) {
+	options := &clients.Options{ScanMode: "auto", QUIC: true, Retries: 1, Timeout: 5}
+	t.Cleanup(func() {
+		if options.Fastdialer != nil {
+			options.Fastdialer.Close()
+		}
+	})
+
+	start := make(chan struct{})
+	errs := make(chan error, 8)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, err := tlsx.New(options)
+			errs <- err
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+	require.NotNil(t, options.Fastdialer)
+}
+
 func TestNewRejectsOptionsQUICCannotHonor(t *testing.T) {
 	tests := []struct {
 		name    string
