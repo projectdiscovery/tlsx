@@ -48,3 +48,121 @@ func TestStandardWriter_formatStandardPostQuantum(t *testing.T) {
 		})
 	}
 }
+
+func TestStandardWriter_formatStandardPrefixWithProbes(t *testing.T) {
+	baseResp := func() *clients.Response {
+		return &clients.Response{
+			Host:        "example.com",
+			Port:        "443",
+			ProbeStatus: true,
+			Version:     "tls13",
+			Cipher:      "TLS_AES_128_GCM_SHA256",
+			CertificateResponse: &clients.CertificateResponse{
+				SubjectCN:  "example.com",
+				SubjectAN:  []string{"a.example.com"},
+				SubjectOrg: []string{"Example Org"},
+				Expired:    true,
+			},
+			TlsCiphers: []clients.TlsCiphers{
+				{
+					Version: "tls13",
+					Ciphers: clients.CipherTypes{
+						Secure: []string{"TLS_AES_128_GCM_SHA256"},
+					},
+				},
+			},
+		}
+	}
+
+	tests := []struct {
+		name string
+		opts *clients.Options
+		resp func() *clients.Response
+		want string
+	}{
+		{
+			name: "san with tls version and cipher",
+			opts: &clients.Options{NoColor: true, SAN: true, TLSVersion: true, Cipher: true},
+			resp: baseResp,
+			want: "example.com:443 [a.example.com]\nexample.com:443 [TLS13] [TLS_AES_128_GCM_SHA256]",
+		},
+		{
+			name: "cn with subject org and expired",
+			opts: &clients.Options{NoColor: true, CN: true, SO: true, Expired: true},
+			resp: baseResp,
+			want: "example.com:443 [example.com]\nexample.com:443 [Example Org] [expired]",
+		},
+		{
+			name: "san only does not emit trailing bare prefix",
+			opts: &clients.Options{NoColor: true, SAN: true},
+			resp: baseResp,
+			want: "example.com:443 [a.example.com]\n",
+		},
+		{
+			name: "san with empty sans and tls version",
+			opts: &clients.Options{NoColor: true, SAN: true, TLSVersion: true},
+			resp: func() *clients.Response {
+				r := baseResp()
+				r.SubjectAN = nil
+				return r
+			},
+			want: "example.com:443 [TLS13]",
+		},
+		{
+			name: "cipher enum with tls version",
+			opts: &clients.Options{NoColor: true, TlsCiphersEnum: true, TLSVersion: true},
+			resp: baseResp,
+			want: "example.com:443 [TLS13]\nexample.com:443 [tls13] [TLS_AES_128_GCM_SHA256]\n",
+		},
+		{
+			name: "cipher enum with groups enum",
+			opts: &clients.Options{NoColor: true, TlsCiphersEnum: true, TlsGroupsEnum: true},
+			resp: func() *clients.Response {
+				r := baseResp()
+				r.GroupEnum = []string{"x25519", "secp256r1"}
+				return r
+			},
+			want: "example.com:443 [x25519,secp256r1]\nexample.com:443 [tls13] [TLS_AES_128_GCM_SHA256]\n",
+		},
+		{
+			name: "cipher enum with groups enum and tls version",
+			opts: &clients.Options{NoColor: true, TlsCiphersEnum: true, TlsGroupsEnum: true, TLSVersion: true},
+			resp: func() *clients.Response {
+				r := baseResp()
+				r.GroupEnum = []string{"x25519", "secp256r1"}
+				return r
+			},
+			want: "example.com:443 [TLS13]\nexample.com:443 [x25519,secp256r1]\nexample.com:443 [tls13] [TLS_AES_128_GCM_SHA256]\n",
+		},
+		{
+			name: "san with version enum",
+			opts: &clients.Options{NoColor: true, SAN: true, TlsVersionsEnum: true},
+			resp: func() *clients.Response {
+				r := baseResp()
+				r.VersionEnum = []string{"tls12", "tls13"}
+				return r
+			},
+			want: "example.com:443 [a.example.com]\nexample.com:443 [tls12,tls13]",
+		},
+		{
+			name: "version enum without san",
+			opts: &clients.Options{NoColor: true, TlsVersionsEnum: true},
+			resp: func() *clients.Response {
+				r := baseResp()
+				r.VersionEnum = []string{"tls12", "tls13"}
+				return r
+			},
+			want: "example.com:443 [tls12,tls13]",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			writer, err := New(tt.opts)
+			require.NoError(t, err)
+			out, err := writer.(*StandardWriter).formatStandard(tt.resp())
+			require.NoError(t, err)
+			require.Equal(t, tt.want, string(out))
+		})
+	}
+}
