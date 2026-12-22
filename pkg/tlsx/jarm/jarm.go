@@ -58,6 +58,7 @@ func HashWithDialerContext(ctx context.Context, dialer connpool.Dialer, host str
 
 			conn, err := pool.Acquire(probeCtx)
 			if err != nil || conn == nil {
+				results = append(results, "")
 				return
 			}
 			// unblock the write and read below as soon as ctx is done
