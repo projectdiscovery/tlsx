@@ -179,6 +179,9 @@ func readFlags(args ...string) error {
 	if err := validateTLSGroupsFlag(flagSet, options.TLSGroups); err != nil {
 		return err
 	}
+	if err := validateResolversFlag(flagSet, options.Resolvers); err != nil {
+		return err
+	}
 	hasStdin := fileutil.HasStdin()
 
 	// Validation: CT logs mode and input mode cannot be used together
@@ -275,6 +278,25 @@ func validateHashFlag(hashOption string) error {
 		if !slices.Contains(supportedHashAlgorithms, algorithm) {
 			return errkit.Newf("hash: unsupported algorithm %q (supported: %s)", algorithm, strings.Join(supportedHashAlgorithms, ","))
 		}
+	}
+	return nil
+}
+
+// validateResolversFlag rejects an explicitly supplied -r value that parses to
+// no resolvers (e.g. an empty file or a value made of commas), which would
+// otherwise silently fall back to the default resolvers.
+func validateResolversFlag(flagSet *goflags.FlagSet, resolvers []string) error {
+	if len(resolvers) > 0 {
+		return nil
+	}
+	var supplied bool
+	flagSet.CommandLine.Visit(func(f *flag.Flag) {
+		if f.Name == "resolvers" || f.Name == "r" {
+			supplied = true
+		}
+	})
+	if supplied {
+		return errkit.New("resolvers requires at least one resolver")
 	}
 	return nil
 }
