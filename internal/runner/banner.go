@@ -6,6 +6,7 @@ import (
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/gologger/levels"
+	"github.com/projectdiscovery/tlsx/pkg/tlsx"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/starttls"
 	"github.com/projectdiscovery/utils/errkit"
 	fileutil "github.com/projectdiscovery/utils/file"
@@ -96,6 +97,12 @@ func (r *Runner) validateOptions() error {
 	for _, port := range r.options.Ports {
 		if !isValidPort(port) {
 			return errkit.Newf("invalid port %q (expected a number between 1 and 65535)", port)
+		}
+	}
+	if r.options.QUIC {
+		// before ztls is forced below, so the error names the flag that was set
+		if err := tlsx.ValidateQUIC(r.options); err != nil {
+			return err
 		}
 	}
 	if r.options.CertsOnly && (r.options.ScanMode != "ztls" && r.options.ScanMode != "auto") {

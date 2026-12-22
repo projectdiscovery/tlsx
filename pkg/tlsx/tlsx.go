@@ -31,11 +31,26 @@ type groupEnumerator interface {
 	EnumerateGroups(hostname, ip, port string, options clients.ConnectOptions) ([]string, error)
 }
 
-// validateQUIC refuses options that have no quic implementation, so they
-// fail loudly instead of silently scanning over tcp.
-func validateQUIC(options *clients.Options) error {
+// ValidateQUIC refuses options that have no quic implementation, so they
+// fail loudly instead of silently scanning over tcp or being ignored.
+func ValidateQUIC(options *clients.Options) error {
 	unsupported := ""
 	switch {
+	case options.CertsOnly:
+		unsupported = "pre-handshake"
+	case options.Ja3:
+		unsupported = "ja3"
+	case options.Ja3s:
+		unsupported = "ja3s"
+	case options.ClientHello:
+		unsupported = "client-hello"
+	case options.ServerHello:
+		unsupported = "server-hello"
+	case len(options.Ciphers) > 0:
+		// quic is tls 1.3 only, where crypto/tls ignores the configured suites
+		unsupported = "cipher-input"
+	case options.MaxVersion != "" && options.MaxVersion != "tls13":
+		unsupported = "max-version below tls13"
 	case options.StartTLS != "":
 		unsupported = "starttls"
 	case options.Proxy != "":
@@ -83,14 +98,15 @@ func resolveScanMode(options *clients.Options) (string, error) {
 
 // New creates a new tlsx service module
 func New(options *clients.Options) (*Service, error) {
+	if options.QUIC {
+		// before the scan mode, so a ztls-only option is named instead of ztls
+		if err := ValidateQUIC(options); err != nil {
+			return nil, err
+		}
+	}
 	mode, err := resolveScanMode(options)
 	if err != nil {
 		return nil, err
-	}
-	if options.QUIC {
-		if err := validateQUIC(options); err != nil {
-			return nil, err
-		}
 	}
 	// other backends don't support restricting key exchange groups, and auto
 	// mode could silently fall back to an unrestricted handshake

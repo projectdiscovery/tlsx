@@ -11,8 +11,11 @@ import (
 	"errors"
 	"math/big"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,25 +33,24 @@ const quicCommonName = "quic.test"
 // given application protocols, and returns its host and port.
 func newQUICServer(t *testing.T, protocols ...string) (string, string) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	listener, err := listenQUIC(t, "127.0.0.1:0", newTestCertificate(t), protocols...)
 	require.NoError(t, err)
-	template := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: quicCommonName},
-		DNSNames:     []string{quicCommonName},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(time.Hour),
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	host, port, err := net.SplitHostPort(listener.Addr().String())
 	require.NoError(t, err)
+	return host, port
+}
 
-	listener, err := quic.ListenAddr("127.0.0.1:0", &tls.Config{
-		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
+// listenQUIC serves QUIC handshakes with the given certificate on address
+// until the test ends.
+func listenQUIC(t *testing.T, address string, certificate tls.Certificate, protocols ...string) (*quic.Listener, error) {
+	t.Helper()
+	listener, err := quic.ListenAddr(address, &tls.Config{
+		Certificates: []tls.Certificate{certificate},
 		NextProtos:   protocols,
 	}, nil)
-	require.NoError(t, err)
+	if err != nil {
+		return nil, err
+	}
 	t.Cleanup(func() { _ = listener.Close() })
 	go func() {
 		for {
@@ -57,9 +59,28 @@ func newQUICServer(t *testing.T, protocols ...string) (string, string) {
 			}
 		}
 	}()
-	host, port, err := net.SplitHostPort(listener.Addr().String())
+	return listener, nil
+}
+
+// newTestCertificate returns a self-signed certificate for quicCommonName
+// that names the given CRL distribution points.
+func newTestCertificate(t *testing.T, crlDistributionPoints ...string) tls.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	return host, port
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: quicCommonName},
+		DNSNames:              []string{quicCommonName},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		CRLDistributionPoints: crlDistributionPoints,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	require.NoError(t, err)
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }
 
 func newQUICServiceWithDialer(t *testing.T, dialer *fastdialer.Dialer, options *clients.Options) *tlsx.Service {
@@ -170,9 +191,25 @@ func TestConnectQUICOffersConfiguredALPN(t *testing.T) {
 // A tcp-only tls server must not be reported: the scan has to go over udp,
 // including when the default auto mode is configured.
 func TestConnectQUICFailsWithoutQUICServer(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	// the tcp side completes real handshakes, so a fallback to tcp would
+	// return a response instead of timing out like the quic attempt does
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		Certificates: []tls.Certificate{newTestCertificate(t)},
+	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				_ = conn.(*tls.Conn).Handshake()
+			}()
+		}
+	}()
 	host, port, err := net.SplitHostPort(listener.Addr().String())
 	require.NoError(t, err)
 	for _, mode := range []string{"", "auto"} {
@@ -180,7 +217,7 @@ func TestConnectQUICFailsWithoutQUICServer(t *testing.T) {
 			service := newQUICService(t, &clients.Options{ScanMode: mode, Timeout: 1})
 
 			started := time.Now()
-			response, err := service.ConnectWithOptions(host, host, port, clients.ConnectOptions{})
+			response, err := service.ConnectWithOptions(host, host, port, clients.ConnectOptions{SNI: quicCommonName})
 			require.Error(t, err)
 			require.Nil(t, response)
 			require.Less(t, time.Since(started), 4*time.Second, "the handshake is bound by the timeout")
@@ -243,6 +280,14 @@ func TestNewRejectsOptionsQUICCannotHonor(t *testing.T) {
 		{"version enum", clients.Options{TlsVersionsEnum: true}, "version-enum"},
 		{"cipher enum", clients.Options{TlsCiphersEnum: true}, "cipher-enum"},
 		{"group enum", clients.Options{TlsGroupsEnum: true}, "group-enum"},
+		{"pre-handshake", clients.Options{CertsOnly: true}, "pre-handshake"},
+		{"ja3", clients.Options{Ja3: true}, "ja3 is not supported"},
+		{"ja3s", clients.Options{Ja3s: true}, "ja3s is not supported"},
+		{"ja3 with ztls", clients.Options{Ja3: true, ScanMode: "ztls"}, "ja3 is not supported"},
+		{"client hello", clients.Options{ClientHello: true}, "client-hello"},
+		{"server hello", clients.Options{ServerHello: true}, "server-hello"},
+		{"custom ciphers", clients.Options{Ciphers: []string{"TLS_AES_128_GCM_SHA256"}}, "cipher-input"},
+		{"max version", clients.Options{MaxVersion: "tls12"}, "max-version below tls13"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -419,4 +464,36 @@ func TestConnectQUICReportsDNSFailure(t *testing.T) {
 	response, err := service.ConnectWithOptions("missing.test", "", "443", clients.ConnectOptions{})
 	require.Error(t, err)
 	require.Nil(t, response)
+}
+
+// The revocation check fetches a CRL over http, so it must run once for the
+// address that is reported, not once per address that completes a handshake.
+func TestConnectQUICChecksRevocationOnce(t *testing.T) {
+	var fetches atomic.Int32
+	crlServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fetches.Add(1)
+		// long enough for the other address to finish its own handshake
+		time.Sleep(300 * time.Millisecond)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(crlServer.Close)
+	certificate := newTestCertificate(t, crlServer.URL+"/test.crl")
+
+	first, err := listenQUIC(t, "127.0.0.1:0", certificate, "h3")
+	require.NoError(t, err)
+	_, port, err := net.SplitHostPort(first.Addr().String())
+	require.NoError(t, err)
+	if _, err := listenQUIC(t, net.JoinHostPort("::1", port), certificate, "h3"); err != nil {
+		t.Skipf("no second loopback address to serve on: %v", err)
+	}
+	resolver := newTestDNSServer(t, map[string][]string{
+		"dual.test.": {"A 127.0.0.1", "AAAA ::1"},
+	})
+	dialer := newQUICTestDialer(t, resolver)
+	service := newQUICServiceWithDialer(t, dialer, &clients.Options{ScanMode: "ctls", Retries: 1, Timeout: 5, Revoked: true})
+
+	response, err := service.ConnectWithOptions("dual.test", "", port, clients.ConnectOptions{SNI: quicCommonName})
+	require.NoError(t, err)
+	require.Equal(t, quicCommonName, response.SubjectCN)
+	require.EqualValues(t, 1, fetches.Load())
 }

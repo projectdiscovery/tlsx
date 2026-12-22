@@ -528,7 +528,7 @@ $ tlsx -u cloudflare.com -quic -json -silent | jq -c '{host, tls_version, alpn, 
 {"host":"cloudflare.com","tls_version":"tls13","alpn":"h3","quic_version":"v1"}
 ```
 
-`h3` is offered unless `-alpn` names other protocols. `-quic` uses the `ctls` scan mode and cannot be combined with `-starttls`, `-proxy`, `-jarm` or the version, cipher and group enumeration.
+`h3` is offered unless `-alpn` names other protocols. `-quic` uses the `ctls` scan mode and cannot be combined with `-starttls`, `-proxy`, `-jarm`, the version, cipher and group enumeration, the ztls-only options (`-ps`, `-ja3`, `-ja3s`, `-ch`, `-sh`), `-cipher-input` or a `-max-version` below `tls13`.
 
 ### OpenSSL
 

@@ -19,8 +19,9 @@ import (
 const defaultQUICProtocol = "h3"
 
 type quicAttemptResult struct {
-	response *clients.Response
-	err      error
+	state quic.ConnectionState
+	ip    string
+	err   error
 }
 
 // connectedPacketConn turns the connected udp socket returned by fastdialer
@@ -80,8 +81,8 @@ func (c *Client) connectQUIC(ctx context.Context, hostname, ip, port string, con
 	results := make(chan quicAttemptResult, len(addresses))
 	for _, address := range addresses {
 		go func(address *net.UDPAddr) {
-			response, err := c.connectQUICAddress(attemptCtx, dialHost, hostname, port, address, config)
-			results <- quicAttemptResult{response: response, err: err}
+			state, err := c.handshakeQUICAddress(attemptCtx, dialHost, port, address, config)
+			results <- quicAttemptResult{state: state, ip: address.IP.String(), err: err}
 		}(address)
 	}
 
@@ -89,12 +90,19 @@ func (c *Client) connectQUIC(ctx context.Context, hostname, ip, port string, con
 	for received := 0; received < len(addresses); received++ {
 		select {
 		case result := <-results:
-			if result.response != nil {
+			if result.err == nil {
 				cancel()
 				for ; received < len(addresses)-1; received++ {
 					<-results
 				}
-				return result.response, nil
+				// built for the winner only: with revocation checks enabled it
+				// fetches a CRL or OCSP response
+				response, err := c.newResponse(hostname, result.ip, port, config.ServerName, result.state.TLS)
+				if err != nil {
+					return nil, err
+				}
+				response.QUICVersion = result.state.Version.String()
+				return response, nil
 			}
 			if firstErr == nil {
 				firstErr = result.err
@@ -116,10 +124,10 @@ func (c *Client) connectQUIC(ctx context.Context, hostname, ip, port string, con
 	return nil, errkit.Wrap(firstErr, "ctls: could not do quic handshake")
 }
 
-func (c *Client) connectQUICAddress(ctx context.Context, dialHost, hostname, port string, address *net.UDPAddr, config *tls.Config) (*clients.Response, error) {
+func (c *Client) handshakeQUICAddress(ctx context.Context, dialHost, port string, address *net.UDPAddr, config *tls.Config) (quic.ConnectionState, error) {
 	socket, err := c.dialQUICSocket(ctx, dialHost, port, address.IP.String())
 	if err != nil {
-		return nil, err
+		return quic.ConnectionState{}, err
 	}
 	defer func() {
 		_ = socket.Close()
@@ -129,19 +137,12 @@ func (c *Client) connectQUICAddress(ctx context.Context, dialHost, hostname, por
 		HandshakeIdleTimeout: c.quicHandshakeTimeout(ctx),
 	})
 	if err != nil {
-		return nil, err
+		return quic.ConnectionState{}, err
 	}
 	defer func() {
 		_ = conn.CloseWithError(0, "")
 	}()
-
-	state := conn.ConnectionState()
-	response, err := c.newResponse(hostname, address.IP.String(), port, config.ServerName, state.TLS)
-	if err != nil {
-		return nil, err
-	}
-	response.QUICVersion = state.Version.String()
-	return response, nil
+	return conn.ConnectionState(), nil
 }
 
 // dialQUICSocket opens the udp socket through the configured fastdialer, so
