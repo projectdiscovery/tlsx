@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"testing"
 
 	"github.com/projectdiscovery/goflags"
@@ -28,6 +29,41 @@ func TestValidateTLSGroupsFlag(t *testing.T) {
 		require.NoError(t, flagSet.CommandLine.Parse(tc.args))
 
 		err := validateTLSGroupsFlag(flagSet, groups)
+		if tc.wantErr {
+			require.Error(t, err, "%q", tc.args)
+		} else {
+			require.NoError(t, err, "%q", tc.args)
+		}
+	}
+}
+
+func TestValidateResolversFlag(t *testing.T) {
+	empty := t.TempDir() + "/empty.txt"
+	require.NoError(t, os.WriteFile(empty, nil, 0o600))
+	blank := t.TempDir() + "/blank.txt"
+	require.NoError(t, os.WriteFile(blank, []byte("\n \n"), 0o600))
+	valid := t.TempDir() + "/resolvers.txt"
+	require.NoError(t, os.WriteFile(valid, []byte("1.1.1.1\n"), 0o600))
+
+	cases := []struct {
+		args    []string
+		wantErr bool
+	}{
+		{args: nil},
+		{args: []string{"-r", "1.1.1.1"}},
+		{args: []string{"-r", valid}},
+		{args: []string{"-r", empty}, wantErr: true},
+		{args: []string{"-r", blank}, wantErr: true},
+		{args: []string{"-r", ""}, wantErr: true},
+		{args: []string{"-r", ","}, wantErr: true},
+	}
+	for _, tc := range cases {
+		var resolvers goflags.StringSlice
+		flagSet := goflags.NewFlagSet()
+		flagSet.StringSliceVarP(&resolvers, "resolvers", "r", nil, "", goflags.FileCommaSeparatedStringSliceOptions)
+		require.NoError(t, flagSet.CommandLine.Parse(tc.args))
+
+		err := validateResolversFlag(flagSet, resolvers)
 		if tc.wantErr {
 			require.Error(t, err, "%q", tc.args)
 		} else {

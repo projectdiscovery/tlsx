@@ -13,7 +13,10 @@ import (
 	"github.com/projectdiscovery/utils/conn/connpool"
 )
 
-const poolCount = 3
+const (
+	poolCount        = 3
+	emptyProbeResult = "|||"
+)
 
 // fingerprint probes a single host/port
 func HashWithDialer(dialer connpool.Dialer, host string, port int, duration int) (string, error) {
@@ -58,6 +61,7 @@ func HashWithDialerContext(ctx context.Context, dialer connpool.Dialer, host str
 
 			conn, err := pool.Acquire(probeCtx)
 			if err != nil || conn == nil {
+				results = append(results, emptyProbeResult)
 				return
 			}
 			// unblock the write and read below as soon as ctx is done
@@ -66,7 +70,7 @@ func HashWithDialerContext(ctx context.Context, dialer connpool.Dialer, host str
 			_ = conn.SetWriteDeadline(time.Now().Add(timeout))
 			_, err = conn.Write(gojarm.BuildProbe(probe))
 			if err != nil {
-				results = append(results, "")
+				results = append(results, emptyProbeResult)
 				_ = conn.Close()
 				return
 			}
@@ -76,7 +80,7 @@ func HashWithDialerContext(ctx context.Context, dialer connpool.Dialer, host str
 			_ = conn.Close()
 			ans, err := gojarm.ParseServerHello(buff, probe)
 			if err != nil {
-				results = append(results, "")
+				results = append(results, emptyProbeResult)
 				return
 			}
 			results = append(results, ans)
