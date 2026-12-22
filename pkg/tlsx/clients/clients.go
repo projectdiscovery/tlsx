@@ -2,6 +2,7 @@ package clients
 
 import (
 	"bytes"
+	"context"
 	"crypto/md5"
 	"crypto/sha1"
 	"crypto/sha256"
@@ -93,6 +94,9 @@ type Options struct {
 	Ciphers goflags.StringSlice
 	// TLSGroups is a list of key exchange groups to offer (ctls scan mode only)
 	TLSGroups goflags.StringSlice
+	// StartTLS is the plaintext protocol to upgrade before the tls handshake
+	// (smtp, imap, pop3, ftp, ldap, postgres)
+	StartTLS string
 	// ALPN is the list of application protocols to offer with ALPN (ctls and ztls scan modes)
 	ALPN goflags.StringSlice
 	// CACertificate is the CA certificate for connection
@@ -216,6 +220,8 @@ type Response struct {
 	// Error is the optional error for tls request included
 	// with errors_json flag.
 	Error string `json:"error,omitempty"`
+	// StartTLS is the plaintext protocol that was upgraded before the handshake
+	StartTLS string `json:"starttls,omitempty"`
 	// Version is the tls version responded by the server
 	Version string `json:"tls_version,omitempty"`
 	// Cipher is the cipher for the tls request
@@ -479,14 +485,24 @@ func IsTLSRevoked(options *Options, cert *x509.Certificate) bool {
 	if !options.Revoked || cert == nil {
 		return options.HardFail
 	}
-	// cfssl reports every certificate outside its validity period as revoked
-	// without checking CRL or OCSP. Validity is reported separately, so give it
-	// a copy that is always within its validity period.
 	now := time.Now()
+	revoked, ok := isRevokedByCRL(cert, now)
+	if !ok {
+		return options.HardFail
+	}
+	if revoked {
+		return true
+	}
+	// cfssl checks OCSP only: without distribution points it fetches no CRL,
+	// so it adds nothing to its CRL cache, which is never pruned. It also
+	// reports every certificate outside its validity period as revoked without
+	// checking. Validity is reported separately, so give it a copy that is
+	// always within its validity period.
 	current := *cert
 	current.NotBefore, current.NotAfter = now.Add(-time.Hour), now.Add(time.Hour)
+	current.CRLDistributionPoints = nil
 
-	revoked, ok := revoke.VerifyCertificate(&current)
+	revoked, ok = revoke.VerifyCertificate(&current)
 	if !ok {
 		return options.HardFail
 	}
@@ -598,6 +614,19 @@ type ConnectOptions struct {
 	Ciphers     []string
 	CipherLevel []CipherSecLevel // Only used in cipher enum mode
 	EnumMode    EnumMode         // Enumeration Mode (version or ciphers)
+	// Context, when set, bounds the dial, the handshake and any enumeration
+	// of the connection, so a caller can cancel them. Nil means
+	// context.Background().
+	Context context.Context
+}
+
+// BaseContext returns the Context of the options, or context.Background()
+// when it is not set.
+func (o ConnectOptions) BaseContext() context.Context {
+	if o.Context != nil {
+		return o.Context
+	}
+	return context.Background()
 }
 
 // ParseASN1DNSequenceWithZpkixOrDefault return the parsed value of ASN1DNSequence or a default string value

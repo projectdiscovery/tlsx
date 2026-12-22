@@ -14,7 +14,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/tlsx/pkg/output/stats"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/clients"
@@ -27,7 +26,6 @@ import (
 
 // Client is a TLS grabbing client using crypto/tls
 type Client struct {
-	dialer           *fastdialer.Dialer
 	tlsConfig        *tls.Config
 	options          *clients.Options
 	configuredGroups []string
@@ -52,7 +50,6 @@ var versionToTLSVersionString = map[uint16]string{
 // New creates a new grabbing client using crypto/tls
 func New(options *clients.Options) (*Client, error) {
 	c := &Client{
-		dialer: options.Fastdialer,
 		tlsConfig: &tls.Config{
 			MinVersion:         tls.VersionTLS10,
 			MaxVersion:         tls.VersionTLS13,
@@ -123,7 +120,7 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 		return nil, errorutil.NewWithErr(err).Msgf("failed to connect got cfg error") //nolint
 	}
 
-	ctx := context.Background()
+	ctx := options.BaseContext()
 	if c.options.Timeout != 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(c.options.Timeout)*time.Second)
@@ -153,7 +150,7 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 		// Closing the raw connection is safer as TLS layers might hold internal locks.
 		_ = rawConn.Close()
 		// Synchronously drain the channel to ensure the goroutine exits before returning.
-		<-errChan //nolint:errcheck
+		<-errChan                                                                                      //nolint:errcheck
 		return nil, errorutil.NewWithTag("ctls", "timeout while attempting handshake").Wrap(ctx.Err()) //nolint
 	case err = <-errChan:
 		if err != nil {
@@ -269,13 +266,13 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 	}
 
 	// setup connection pool
-	pool, err := connpool.NewOneTimePool(context.Background(), address, threads)
+	pool, err := connpool.NewOneTimePool(options.BaseContext(), address, threads)
 	if err != nil {
 		return enumeratedCiphers, errorutil.NewWithErr(err).Msgf("failed to setup connection pool") //nolint
 	}
-	pool.Dialer = c.dialer
+	pool.Dialer = c.options.Dialer()
 	go func() {
-		if err := pool.Run(); err != nil && !errors.Is(err, context.Canceled) {
+		if err := pool.Run(); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 			gologger.Error().Msgf("tlsx: ctls: failed to run connection pool: %v", err)
 		}
 	}()
@@ -291,7 +288,7 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 		ciphersCh = make(chan string)
 	)
 	enumerate := func(v string) {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Second)
+		ctx, cancel := context.WithTimeout(options.BaseContext(), time.Duration(timeout)*time.Second)
 		defer cancel()
 
 		baseConn, err := pool.Acquire(ctx)
@@ -336,13 +333,17 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 		}()
 	}
 	for _, v := range toEnumerate {
+		if options.BaseContext().Err() != nil {
+			break
+		}
 		ciphersCh <- v
 	}
 	close(ciphersCh)
 	wg.Wait()
 
 	sort.Strings(enumeratedCiphers)
-	return enumeratedCiphers, nil
+	// a cancelled context leaves the list partial, so report why
+	return enumeratedCiphers, options.BaseContext().Err()
 }
 
 // SupportedTLSVersions returns the list of standard tls library supported tls versions
@@ -361,26 +362,29 @@ func (c *Client) EnumerateGroups(hostname, ip, port string, options clients.Conn
 
 	enumeratedGroups := []string{}
 	for _, name := range SupportedTLSGroups {
+		if options.BaseContext().Err() != nil {
+			break
+		}
 		config := baseCfg.Clone()
 		config.CurvePreferences = []tls.CurveID{tlsGroups[name]}
-		if c.negotiatesGroup(hostname, ip, port, config) {
+		if c.negotiatesGroup(options.BaseContext(), hostname, ip, port, config) {
 			enumeratedGroups = append(enumeratedGroups, name)
 		}
 	}
-	return enumeratedGroups, nil
+	return enumeratedGroups, options.BaseContext().Err()
 }
 
 // negotiatesGroup reports whether a handshake with config ends on the single
 // group it offers. A handshake can succeed without it, e.g. on a static RSA
 // key exchange.
-func (c *Client) negotiatesGroup(hostname, ip, port string, config *tls.Config) bool {
+func (c *Client) negotiatesGroup(parent context.Context, hostname, ip, port string, config *tls.Config) bool {
 	// Clamp locally instead of mutating c.options: scan workers share one
 	// *clients.Options, so writing defaults here would race between hosts.
 	timeout := c.options.Timeout
 	if timeout <= 0 {
 		timeout = 5
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Second)
+	ctx, cancel := context.WithTimeout(parent, time.Duration(timeout)*time.Second)
 	defer cancel()
 
 	rawConn, err := clients.GetConn(ctx, hostname, ip, port, c.options)

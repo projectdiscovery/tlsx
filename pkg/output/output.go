@@ -172,97 +172,95 @@ func (w *StandardWriter) formatStandard(output *clients.Response) ([]byte, error
 		}
 	}
 
-	if !w.options.SAN && !w.options.CN && !w.options.TlsCiphersEnum {
-		builder.WriteString(outputPrefix)
-	}
+	probeBuilder := &bytes.Buffer{}
 	if !output.ProbeStatus {
-		builder.WriteString(" [")
-		builder.WriteString(w.aurora.Red("failed").String())
-		builder.WriteString("]")
+		probeBuilder.WriteString(" [")
+		probeBuilder.WriteString(w.aurora.Red("failed").String())
+		probeBuilder.WriteString("]")
 	}
 	if w.options.ProbeStatus && output.ProbeStatus {
-		builder.WriteString(" [")
-		builder.WriteString(w.aurora.Green("success").String())
-		builder.WriteString("]")
+		probeBuilder.WriteString(" [")
+		probeBuilder.WriteString(w.aurora.Green("success").String())
+		probeBuilder.WriteString("]")
 	}
 	if w.options.ServerName != nil {
-		builder.WriteString(" [")
-		builder.WriteString(w.aurora.Blue(output.ServerName).String())
-		builder.WriteString("]")
+		probeBuilder.WriteString(" [")
+		probeBuilder.WriteString(w.aurora.Blue(output.ServerName).String())
+		probeBuilder.WriteString("]")
 	}
 	if w.options.SO && len(cert.SubjectOrg) > 0 {
-		builder.WriteString(" [")
-		builder.WriteString(w.aurora.BrightYellow(strings.Join(cert.SubjectOrg, ",")).String())
-		builder.WriteString("]")
+		probeBuilder.WriteString(" [")
+		probeBuilder.WriteString(w.aurora.BrightYellow(strings.Join(cert.SubjectOrg, ",")).String())
+		probeBuilder.WriteString("]")
 	}
 	if w.options.TLSVersion {
-		builder.WriteString(" [")
-		builder.WriteString(w.aurora.Blue(strings.ToUpper(output.Version)).String())
-		builder.WriteString("]")
+		probeBuilder.WriteString(" [")
+		probeBuilder.WriteString(w.aurora.Blue(strings.ToUpper(output.Version)).String())
+		probeBuilder.WriteString("]")
 	}
 	if w.options.PostQuantum && output.PostQuantum != nil {
 		if output.PostQuantum.KeyExchange != "" {
-			builder.WriteString(" [")
-			builder.WriteString(w.aurora.Cyan("kex:" + output.PostQuantum.KeyExchange).String())
-			builder.WriteString("]")
+			probeBuilder.WriteString(" [")
+			probeBuilder.WriteString(w.aurora.Cyan("kex:" + output.PostQuantum.KeyExchange).String())
+			probeBuilder.WriteString("]")
 		}
 		if output.PostQuantum.Certificate != "" {
-			builder.WriteString(" [")
-			builder.WriteString(w.aurora.Cyan("cert:" + output.PostQuantum.Certificate).String())
-			builder.WriteString("]")
+			probeBuilder.WriteString(" [")
+			probeBuilder.WriteString(w.aurora.Cyan("cert:" + output.PostQuantum.Certificate).String())
+			probeBuilder.WriteString("]")
 		}
 	}
 	if w.options.NegotiatedProtocol && output.ALPN != "" {
-		builder.WriteString(" [")
-		builder.WriteString(w.aurora.Cyan(output.ALPN).String())
-		builder.WriteString("]")
+		probeBuilder.WriteString(" [")
+		probeBuilder.WriteString(w.aurora.Cyan(output.ALPN).String())
+		probeBuilder.WriteString("]")
 	}
 	if w.options.Cipher {
-		builder.WriteString(" [")
-		builder.WriteString(w.aurora.Green(output.Cipher).String())
-		builder.WriteString("]")
+		probeBuilder.WriteString(" [")
+		probeBuilder.WriteString(w.aurora.Green(output.Cipher).String())
+		probeBuilder.WriteString("]")
 	}
 	if w.options.Expired && cert.Expired {
-		builder.WriteString(" [")
-		builder.WriteString(w.aurora.Red("expired").String())
-		builder.WriteString("]")
+		probeBuilder.WriteString(" [")
+		probeBuilder.WriteString(w.aurora.Red("expired").String())
+		probeBuilder.WriteString("]")
 	}
 	if w.options.SelfSigned && cert.SelfSigned {
-		builder.WriteString(" [")
-		builder.WriteString(w.aurora.Yellow("self-signed").String())
-		builder.WriteString("]")
+		probeBuilder.WriteString(" [")
+		probeBuilder.WriteString(w.aurora.Yellow("self-signed").String())
+		probeBuilder.WriteString("]")
 	}
 	if w.options.MisMatched && cert.MisMatched {
-		builder.WriteString(" [")
-		builder.WriteString(w.aurora.Yellow("mismatched").String())
-		builder.WriteString("]")
+		probeBuilder.WriteString(" [")
+		probeBuilder.WriteString(w.aurora.Yellow("mismatched").String())
+		probeBuilder.WriteString("]")
 	}
 	if w.options.Revoked && cert.Revoked {
-		builder.WriteString(" [")
-		builder.WriteString(w.aurora.Red("revoked").String())
-		builder.WriteString("]")
+		probeBuilder.WriteString(" [")
+		probeBuilder.WriteString(w.aurora.Red("revoked").String())
+		probeBuilder.WriteString("]")
 	}
 	if w.options.Untrusted && cert.Untrusted {
-		builder.WriteString(" [")
-		builder.WriteString(w.aurora.Yellow("untrusted").String())
-		builder.WriteString("]")
+		probeBuilder.WriteString(" [")
+		probeBuilder.WriteString(w.aurora.Yellow("untrusted").String())
+		probeBuilder.WriteString("]")
 	}
 	if w.options.WildcardCertCheck && cert.WildCardCert {
-		builder.WriteString(" [")
-		builder.WriteString(w.aurora.Yellow("wildcard").String())
-		builder.WriteString("]")
+		probeBuilder.WriteString(" [")
+		probeBuilder.WriteString(w.aurora.Yellow("wildcard").String())
+		probeBuilder.WriteString("]")
 	}
 	if w.options.Serial {
-		builder.WriteString(" [")
-		builder.WriteString(w.aurora.BrightCyan(cert.Serial).String())
-		builder.WriteString("]")
+		probeBuilder.WriteString(" [")
+		probeBuilder.WriteString(w.aurora.BrightCyan(cert.Serial).String())
+		probeBuilder.WriteString("]")
 	}
 	if w.options.Hash != "" {
 		hashOpts := strings.Split(w.options.Hash, ",")
 
 		for _, hash := range hashOpts {
 			var value string
-			builder.WriteString(" [")
+			probeBuilder.WriteString(" [")
 			switch hash {
 			case "md5":
 				value = cert.FingerprintHash.MD5
@@ -271,36 +269,53 @@ func (w *StandardWriter) formatStandard(output *clients.Response) ([]byte, error
 			case "sha256":
 				value = cert.FingerprintHash.SHA256
 			}
-			builder.WriteString(w.aurora.BrightMagenta(value).String())
-			builder.WriteString("]")
+			probeBuilder.WriteString(w.aurora.BrightMagenta(value).String())
+			probeBuilder.WriteString("]")
 		}
 	}
 	if w.options.Jarm && output.JarmHash != "" {
-		builder.WriteString(" [")
-		builder.WriteString(w.aurora.Magenta(output.JarmHash).String())
-		builder.WriteString("]")
+		probeBuilder.WriteString(" [")
+		probeBuilder.WriteString(w.aurora.Magenta(output.JarmHash).String())
+		probeBuilder.WriteString("]")
 	}
 
 	if w.options.Ja3 && output.Ja3Hash != "" {
-		builder.WriteString(" [")
-		builder.WriteString(w.aurora.Magenta(output.Ja3Hash).String())
-		builder.WriteString("]")
+		probeBuilder.WriteString(" [")
+		probeBuilder.WriteString(w.aurora.Magenta(output.Ja3Hash).String())
+		probeBuilder.WriteString("]")
 	}
 
 	if w.options.Ja3s && output.Ja3sHash != "" {
-		builder.WriteString(" [")
-		builder.WriteString(w.aurora.Magenta(output.Ja3sHash).String())
-		builder.WriteString("]")
+		probeBuilder.WriteString(" [")
+		probeBuilder.WriteString(w.aurora.Magenta(output.Ja3sHash).String())
+		probeBuilder.WriteString("]")
 	}
 
-	if w.options.TlsGroupsEnum && len(output.GroupEnum) > 0 {
+	if w.options.TlsGroupsEnum && len(output.GroupEnum) > 0 && !w.options.TlsCiphersEnum {
 		groups := w.aurora.Magenta(strings.Join(output.GroupEnum, ",")).String()
+		_, _ = fmt.Fprintf(probeBuilder, " [%v]", groups)
+	}
+
+	if !w.options.TlsCiphersEnum && w.options.TlsVersionsEnum {
+		probeBuilder.WriteString(" [")
+		probeBuilder.WriteString(w.aurora.Magenta(strings.Join(output.VersionEnum, ",")).String())
+		probeBuilder.WriteString("]")
+	}
+
+	if probeBuilder.Len() > 0 {
+		builder.WriteString(outputPrefix)
+		builder.Write(probeBuilder.Bytes())
 		if w.options.TlsCiphersEnum {
-			// cipher enumeration prints one prefixed line per tls version
-			_, _ = fmt.Fprintf(builder, "%v [%v]\n", outputPrefix, groups)
-		} else {
-			_, _ = fmt.Fprintf(builder, " [%v]", groups)
+			builder.WriteString("\n")
 		}
+	} else if !w.options.SAN && !w.options.CN && !w.options.TlsCiphersEnum {
+		builder.WriteString(outputPrefix)
+	}
+
+	if w.options.TlsGroupsEnum && len(output.GroupEnum) > 0 && w.options.TlsCiphersEnum {
+		groups := w.aurora.Magenta(strings.Join(output.GroupEnum, ",")).String()
+		// cipher enumeration prints one prefixed line per tls version
+		_, _ = fmt.Fprintf(builder, "%v [%v]\n", outputPrefix, groups)
 	}
 
 	if w.options.TlsCiphersEnum {
@@ -316,10 +331,6 @@ func (w *StandardWriter) formatStandard(output *clients.Response) ([]byte, error
 				_, _ = fmt.Fprintf(builder, " [%v] [%v]\n", w.aurora.Magenta(v.Version), strings.Join(all, ","))
 			}
 		}
-	} else if w.options.TlsVersionsEnum {
-		builder.WriteString(" [")
-		builder.WriteString(w.aurora.Magenta(strings.Join(output.VersionEnum, ",")).String())
-		builder.WriteString("]")
 	}
 
 	outputdata := builder.Bytes()

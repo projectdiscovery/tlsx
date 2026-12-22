@@ -598,3 +598,34 @@ func TestValidateOptionsRejectsInvalidIPVersion(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateOptionsStartTLS(t *testing.T) {
+	tests := []struct {
+		name            string
+		options         clients.Options
+		wantErr         string
+		wantProtocol    string
+		wantConcurrency int
+	}{
+		{"unset keeps the default concurrency", clients.Options{}, "", "", 10},
+		{"lowers the default concurrency", clients.Options{StartTLS: "SMTP"}, "", "smtp", 3},
+		{"keeps an explicit concurrency", clients.Options{StartTLS: "imap", CipherConcurrency: 8}, "", "imap", 8},
+		{"rejects an unknown protocol", clients.Options{StartTLS: "xmpp"}, `unsupported protocol "xmpp"`, "", 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			options := tc.options
+			options.Inputs = []string{"example.com"}
+			runner := &Runner{options: &options}
+
+			err := runner.validateOptions()
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.wantProtocol, options.StartTLS)
+			require.Equal(t, tc.wantConcurrency, options.CipherConcurrency)
+		})
+	}
+}
