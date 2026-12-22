@@ -449,6 +449,9 @@ func (c *Client) getConfig(hostname, ip, port string, options clients.ConnectOpt
 	}
 
 	if len(options.Ciphers) > 0 && options.EnumMode != clients.Cipher {
+		if c.options.QUIC {
+			return nil, errorutil.NewWithTag("ctls", "cipher-input is not supported with quic") //nolint
+		}
 		customCiphers, err := toTLSCiphers(options.Ciphers)
 		if err != nil {
 			return nil, errorutil.NewWithTag("ctls", "could not get tls ciphers").Wrap(err) //nolint

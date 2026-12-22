@@ -23,6 +23,7 @@ import (
 	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/clients"
+	ctls "github.com/projectdiscovery/tlsx/pkg/tlsx/tls"
 	"github.com/quic-go/quic-go"
 	"github.com/stretchr/testify/require"
 )
@@ -527,4 +528,47 @@ func TestConnectQUICChecksRevocationOnce(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, quicCommonName, response.SubjectCN)
 	require.EqualValues(t, 1, fetches.Load())
+}
+
+// Per-connection cipher lists are rejected on QUIC scans just like global
+// -cipher-input, since QUIC is TLS 1.3 only and crypto/tls ignores CipherSuites.
+func TestConnectQUICRejectsPerConnectionCiphers(t *testing.T) {
+	host, port := newQUICServer(t, "h3")
+
+	for _, mode := range []string{"", "ctls", "auto"} {
+		t.Run("service mode "+mode, func(t *testing.T) {
+			service := newQUICService(t, &clients.Options{ScanMode: mode, Timeout: 5})
+
+			response, err := service.ConnectWithOptions(host, host, port, clients.ConnectOptions{
+				SNI:     quicCommonName,
+				Ciphers: []string{"TLS_AES_128_GCM_SHA256"},
+			})
+			require.Error(t, err)
+			require.Nil(t, response)
+			require.ErrorContains(t, err, "cipher-input")
+			require.ErrorContains(t, err, "quic")
+		})
+	}
+
+	t.Run("ctls client direct", func(t *testing.T) {
+		dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+		require.NoError(t, err)
+		t.Cleanup(dialer.Close)
+
+		client, err := ctls.New(&clients.Options{
+			Fastdialer: dialer,
+			QUIC:       true,
+			Timeout:    5,
+		})
+		require.NoError(t, err)
+
+		response, err := client.ConnectWithOptions(host, host, port, clients.ConnectOptions{
+			SNI:     quicCommonName,
+			Ciphers: []string{"TLS_AES_128_GCM_SHA256"},
+		})
+		require.Error(t, err)
+		require.Nil(t, response)
+		require.ErrorContains(t, err, "cipher-input")
+		require.ErrorContains(t, err, "quic")
+	})
 }
