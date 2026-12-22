@@ -74,6 +74,7 @@ type Options struct {
 	Protocol      Protocols // protocol to use
 	CAFile        string    // CA Certificate File
 	SkipCertParse bool      // SkipCertParse skips parsing and validating certs
+	StartTLS      string    // Plaintext protocol to upgrade before the handshake
 }
 
 // generate command Args using given options
@@ -100,6 +101,9 @@ func (o *Options) Args() ([]string, error) {
 	}
 	if o.CAFile != "" {
 		args = append(args, "-CAfile", o.CAFile)
+	}
+	if o.StartTLS != "" {
+		args = append(args, "-starttls", o.StartTLS)
 	}
 
 	return args, nil

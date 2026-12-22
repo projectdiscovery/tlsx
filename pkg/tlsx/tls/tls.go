@@ -14,7 +14,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/tlsx/pkg/output/stats"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/clients"
@@ -27,7 +26,6 @@ import (
 
 // Client is a TLS grabbing client using crypto/tls
 type Client struct {
-	dialer           *fastdialer.Dialer
 	tlsConfig        *tls.Config
 	options          *clients.Options
 	configuredGroups []string
@@ -52,7 +50,6 @@ var versionToTLSVersionString = map[uint16]string{
 // New creates a new grabbing client using crypto/tls
 func New(options *clients.Options) (*Client, error) {
 	c := &Client{
-		dialer: options.Fastdialer,
 		tlsConfig: &tls.Config{
 			MinVersion:         tls.VersionTLS10,
 			MaxVersion:         tls.VersionTLS13,
@@ -81,6 +78,9 @@ func New(options *clients.Options) (*Client, error) {
 		}
 		c.tlsConfig.CurvePreferences = groups
 		c.configuredGroups = names
+	}
+	if len(options.ALPN) > 0 {
+		c.tlsConfig.NextProtos = slices.Clone(options.ALPN)
 	}
 	if options.CACertificate != "" {
 		caCert, err := os.ReadFile(options.CACertificate)
@@ -120,7 +120,7 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 		return nil, errorutil.NewWithErr(err).Msgf("failed to connect got cfg error") //nolint
 	}
 
-	ctx := context.Background()
+	ctx := options.BaseContext()
 	if c.options.Timeout != 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(c.options.Timeout)*time.Second)
@@ -150,7 +150,7 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 		// Closing the raw connection is safer as TLS layers might hold internal locks.
 		_ = rawConn.Close()
 		// Synchronously drain the channel to ensure the goroutine exits before returning.
-		<-errChan //nolint:errcheck
+		<-errChan                                                                                      //nolint:errcheck
 		return nil, errorutil.NewWithTag("ctls", "timeout while attempting handshake").Wrap(ctx.Err()) //nolint
 	case err = <-errChan:
 		if err != nil {
@@ -202,6 +202,7 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 		Version:             tlsVersion,
 		Cipher:              tlsCipher,
 		KeyExchange:         keyExchange,
+		ALPN:                connectionState.NegotiatedProtocol,
 		ConfiguredGroups:    slices.Clone(c.configuredGroups),
 		TLSConnection:       "ctls",
 		CertificateResponse: clients.Convertx509toResponse(c.options, hostname, leafCertificate, c.options.Cert),
@@ -248,27 +249,30 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 		return enumeratedCiphers, nil
 	}
 
-	// Internal validation to prevent deadlocks if options are not clamped elsewhere.
-	if c.options.Timeout <= 0 {
-		c.options.Timeout = 5
+	// Clamp locally instead of mutating c.options: scan workers share one
+	// *clients.Options, so writing defaults here would race between hosts.
+	timeout := c.options.Timeout
+	if timeout <= 0 {
+		timeout = 5
 	}
-	if c.options.CipherConcurrency <= 0 {
-		c.options.CipherConcurrency = 1
+	concurrency := c.options.CipherConcurrency
+	if concurrency <= 0 {
+		concurrency = 1
 	}
 
-	threads := c.options.CipherConcurrency
+	threads := concurrency
 	if len(toEnumerate) < threads {
 		threads = len(toEnumerate)
 	}
 
 	// setup connection pool
-	pool, err := connpool.NewOneTimePool(context.Background(), address, threads)
+	pool, err := connpool.NewOneTimePool(options.BaseContext(), address, threads)
 	if err != nil {
 		return enumeratedCiphers, errorutil.NewWithErr(err).Msgf("failed to setup connection pool") //nolint
 	}
-	pool.Dialer = c.dialer
+	pool.Dialer = c.options.Dialer()
 	go func() {
-		if err := pool.Run(); err != nil && !errors.Is(err, context.Canceled) {
+		if err := pool.Run(); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 			gologger.Error().Msgf("tlsx: ctls: failed to run connection pool: %v", err)
 		}
 	}()
@@ -284,7 +288,7 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 		ciphersCh = make(chan string)
 	)
 	enumerate := func(v string) {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(c.options.Timeout)*time.Second)
+		ctx, cancel := context.WithTimeout(options.BaseContext(), time.Duration(timeout)*time.Second)
 		defer cancel()
 
 		baseConn, err := pool.Acquire(ctx)
@@ -329,18 +333,74 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 		}()
 	}
 	for _, v := range toEnumerate {
+		if options.BaseContext().Err() != nil {
+			break
+		}
 		ciphersCh <- v
 	}
 	close(ciphersCh)
 	wg.Wait()
 
 	sort.Strings(enumeratedCiphers)
-	return enumeratedCiphers, nil
+	// a cancelled context leaves the list partial, so report why
+	return enumeratedCiphers, options.BaseContext().Err()
 }
 
 // SupportedTLSVersions returns the list of standard tls library supported tls versions
 func (c *Client) SupportedTLSVersions() ([]string, error) {
 	return SupportedTlsVersions, nil
+}
+
+// EnumerateGroups returns the key exchange groups the server accepts, found by
+// offering each supported group on its own.
+func (c *Client) EnumerateGroups(hostname, ip, port string, options clients.ConnectOptions) ([]string, error) {
+	baseCfg, err := c.getConfig(hostname, ip, port, options)
+	if err != nil {
+		return nil, errorutil.NewWithErr(err).Msgf("failed to setup cfg") //nolint
+	}
+	gologger.Debug().Label("ctls").Msgf("Starting group enumeration with %v groups", len(SupportedTLSGroups))
+
+	enumeratedGroups := []string{}
+	for _, name := range SupportedTLSGroups {
+		if options.BaseContext().Err() != nil {
+			break
+		}
+		config := baseCfg.Clone()
+		config.CurvePreferences = []tls.CurveID{tlsGroups[name]}
+		if c.negotiatesGroup(options.BaseContext(), hostname, ip, port, config) {
+			enumeratedGroups = append(enumeratedGroups, name)
+		}
+	}
+	return enumeratedGroups, options.BaseContext().Err()
+}
+
+// negotiatesGroup reports whether a handshake with config ends on the single
+// group it offers. A handshake can succeed without it, e.g. on a static RSA
+// key exchange.
+func (c *Client) negotiatesGroup(parent context.Context, hostname, ip, port string, config *tls.Config) bool {
+	// Clamp locally instead of mutating c.options: scan workers share one
+	// *clients.Options, so writing defaults here would race between hosts.
+	timeout := c.options.Timeout
+	if timeout <= 0 {
+		timeout = 5
+	}
+	ctx, cancel := context.WithTimeout(parent, time.Duration(timeout)*time.Second)
+	defer cancel()
+
+	rawConn, err := clients.GetConn(ctx, hostname, ip, port, c.options)
+	if err != nil {
+		return false
+	}
+	conn := tls.Client(rawConn, config)
+	defer func() {
+		_ = conn.Close()
+	}()
+
+	// a server asking for a client certificate has already completed the key exchange
+	if err := conn.HandshakeContext(ctx); err != nil && !clients.IsClientCertRequiredError(err) {
+		return false
+	}
+	return conn.ConnectionState().CurveID == config.CurvePreferences[0]
 }
 
 // SupportedTLSCiphers returns the list of standard tls library supported ciphers
@@ -355,19 +415,18 @@ func (c *Client) getConfig(hostname, ip, port string, options clients.ConnectOpt
 		// version not supported
 		return nil, errorutil.NewWithTag("ctls", "tlsversion `%v` not supported in ctls", options.VersionTLS) //nolint
 	}
-	config := c.tlsConfig
+	// Work on a copy: the per-call settings below must not leak into the
+	// client's shared config, which other connections read concurrently.
+	config := c.tlsConfig.Clone()
 	if config.ServerName == "" {
-		cfg := config.Clone()
 		if options.SNI != "" {
-			cfg.ServerName = options.SNI
+			config.ServerName = options.SNI
 		} else if iputil.IsIP(hostname) && c.options.RandomForEmptyServerName {
 			// using a random sni will return the default server certificate
-			cfg.ServerName = xid.New().String()
+			config.ServerName = xid.New().String()
 		} else {
-			cfg.ServerName = hostname
+			config.ServerName = hostname
 		}
-
-		config = cfg
 	}
 
 	if options.VersionTLS != "" {
@@ -384,7 +443,7 @@ func (c *Client) getConfig(hostname, ip, port string, options clients.ConnectOpt
 		if err != nil {
 			return nil, errorutil.NewWithTag("ctls", "could not get tls ciphers").Wrap(err) //nolint
 		}
-		c.tlsConfig.CipherSuites = customCiphers
+		config.CipherSuites = customCiphers
 	}
 	if options.EnumMode == clients.Cipher && !stringsutil.EqualFoldAny(options.VersionTLS, SupportedTlsVersions...) {
 		return nil, errorutil.NewWithTag("ctls", "cipher enum with version %v not implemented", options.VersionTLS) //nolint

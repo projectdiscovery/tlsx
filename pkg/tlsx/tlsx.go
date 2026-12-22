@@ -1,6 +1,7 @@
 package tlsx
 
 import (
+	"context"
 	"sort"
 	"strconv"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/clients"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/jarm"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/openssl"
+	"github.com/projectdiscovery/tlsx/pkg/tlsx/starttls"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/tls"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/ztls"
 	"github.com/projectdiscovery/utils/errkit"
@@ -22,12 +24,27 @@ type Service struct {
 	client  clients.Implementation
 }
 
+// groupEnumerator is implemented by the clients that can restrict the key
+// exchange groups they offer.
+type groupEnumerator interface {
+	EnumerateGroups(hostname, ip, port string, options clients.ConnectOptions) ([]string, error)
+}
+
 // New creates a new tlsx service module
 func New(options *clients.Options) (*Service, error) {
 	// other backends don't support restricting key exchange groups, and auto
 	// mode could silently fall back to an unrestricted handshake
 	if len(options.TLSGroups) > 0 && options.ScanMode != "ctls" && options.ScanMode != "" {
 		return nil, errkit.Newf("tls-groups is only supported with ctls scan mode, got %v", options.ScanMode)
+	}
+	if options.StartTLS != "" {
+		protocol, err := starttls.Parse(options.StartTLS)
+		if err != nil {
+			return nil, err
+		}
+		if normalized := string(protocol); options.StartTLS != normalized {
+			options.StartTLS = normalized
+		}
 	}
 
 	service := &Service{
@@ -61,6 +78,9 @@ func New(options *clients.Options) (*Service, error) {
 	if err != nil {
 		return nil, errorutil.NewWithTag("auto", "could not create tls service").Wrap(err) //nolint
 	}
+	if _, ok := service.client.(groupEnumerator); options.TlsGroupsEnum && !ok {
+		return nil, errkit.Newf("group-enum is not supported with %v scan mode (supported: ctls, auto)", options.ScanMode)
+	}
 	return service, nil
 }
 
@@ -69,7 +89,22 @@ func (s *Service) Connect(host, ip, port string) (*clients.Response, error) {
 	return s.ConnectWithOptions(host, ip, port, clients.ConnectOptions{})
 }
 
-// Connect connects to the input with custom options
+// ConnectContext connects to the input like Connect. Cancelling ctx stops the
+// dial, the handshake and any enumeration that are still running.
+func (s *Service) ConnectContext(ctx context.Context, host, ip, port string) (*clients.Response, error) {
+	return s.ConnectWithOptionsContext(ctx, host, ip, port, clients.ConnectOptions{})
+}
+
+// ConnectWithOptionsContext connects to the input like ConnectWithOptions.
+// Cancelling ctx stops the dial, the handshake and any enumeration that are
+// still running. It replaces any Context already set in options.
+func (s *Service) ConnectWithOptionsContext(ctx context.Context, host, ip, port string, options clients.ConnectOptions) (*clients.Response, error) {
+	options.Context = ctx
+	return s.ConnectWithOptions(host, ip, port, options)
+}
+
+// Connect connects to the input with custom options. A Context set in options
+// bounds the connection, as ConnectWithOptionsContext does.
 func (s *Service) ConnectWithOptions(host, ip, port string, options clients.ConnectOptions) (*clients.Response, error) {
 	var resp *clients.Response
 	var err error
@@ -83,6 +118,12 @@ func (s *Service) ConnectWithOptions(host, ip, port string, options clients.Conn
 		// auto mode uses different modes as fallback
 		// hence that can be considered as retry
 		for i := 0; i < s.options.Retries; i++ {
+			if ctxErr := options.BaseContext().Err(); ctxErr != nil {
+				if err == nil {
+					err = ctxErr
+				}
+				break
+			}
 			if resp, err = s.client.ConnectWithOptions(host, ip, port, options); resp != nil {
 				err = nil
 				break
@@ -104,13 +145,28 @@ func (s *Service) ConnectWithOptions(host, ip, port string, options clients.Conn
 		return nil, wrappedErr
 	}
 
+	resp.PostQuantum = clients.ClassifyPostQuantum(resp)
+	resp.StartTLS = s.options.StartTLS
+
+	// the caller has stopped waiting, so skip the extra connections below
+	if ctxErr := options.BaseContext().Err(); ctxErr != nil {
+		return resp, ctxErr
+	}
+
 	if s.options.Jarm {
 		port, _ := strconv.Atoi(port)
-		jarmhash, err := jarm.HashWithDialer(s.options.Fastdialer, host, port, s.options.Timeout)
+		jarmhash, err := jarm.HashWithDialerContext(options.BaseContext(), s.options.Dialer(), host, port, s.options.Timeout)
+		if ctxErr := options.BaseContext().Err(); ctxErr != nil {
+			return resp, ctxErr
+		}
 		if err != nil {
 			return resp, err
 		}
 		resp.JarmHash = jarmhash
+	}
+
+	if enumerator, ok := s.client.(groupEnumerator); ok && s.options.TlsGroupsEnum {
+		resp.GroupEnum, _ = enumerator.EnumerateGroups(host, ip, port, options)
 	}
 
 	if s.options.TlsVersionsEnum {
@@ -133,6 +189,10 @@ func (s *Service) ConnectWithOptions(host, ip, port string, options clients.Conn
 		}
 		resp.TlsCiphers = supportedTlsCiphers
 	}
+	// the enumerations above stop early on cancellation, so their results may be partial
+	if ctxErr := options.BaseContext().Err(); ctxErr != nil {
+		return resp, ctxErr
+	}
 	return resp, nil
 }
 
@@ -143,6 +203,9 @@ func (s *Service) enumTlsVersions(host, ip, port string, options clients.Connect
 		return nil, err
 	}
 	for _, tlsVersion := range clientSupportedTlsVersions {
+		if options.BaseContext().Err() != nil {
+			break
+		}
 		options.VersionTLS = tlsVersion
 		if resp, err := s.client.ConnectWithOptions(host, ip, port, options); err == nil && resp != nil && resp.Version == tlsVersion {
 			enumeratedTlsVersions = append(enumeratedTlsVersions, tlsVersion)

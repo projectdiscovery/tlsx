@@ -2,6 +2,7 @@ package clients
 
 import (
 	"bytes"
+	"context"
 	"crypto/md5"
 	"crypto/sha1"
 	"crypto/sha256"
@@ -93,6 +94,11 @@ type Options struct {
 	Ciphers goflags.StringSlice
 	// TLSGroups is a list of key exchange groups to offer (ctls scan mode only)
 	TLSGroups goflags.StringSlice
+	// StartTLS is the plaintext protocol to upgrade before the tls handshake
+	// (smtp, imap, pop3, ftp, ldap, postgres)
+	StartTLS string
+	// ALPN is the list of application protocols to offer with ALPN (ctls and ztls scan modes)
+	ALPN goflags.StringSlice
 	// CACertificate is the CA certificate for connection
 	CACertificate string
 	// MinVersion is the minimum tls version that is acceptable
@@ -116,6 +122,10 @@ type Options struct {
 	SO bool
 	// TLSVersion displays used TLS version
 	TLSVersion bool
+	// PostQuantum displays the post-quantum readiness of the key exchange and certificate
+	PostQuantum bool
+	// NegotiatedProtocol displays the application protocol negotiated with ALPN
+	NegotiatedProtocol bool
 	// Cipher displays used cipher
 	Cipher bool
 	// Expired displays validity of TLS certificate
@@ -153,6 +163,8 @@ type Options struct {
 	TlsVersionsEnum bool
 	// TlsCiphersEnum enumerates supported ciphers per TLS protocol
 	TlsCiphersEnum bool
+	// TlsGroupsEnum enumerates supported key exchange groups
+	TlsGroupsEnum bool
 	// TLSCipherSecLevel
 	TLsCipherLevel []string
 	// ClientHello include client hello (only ztls)
@@ -208,10 +220,18 @@ type Response struct {
 	// Error is the optional error for tls request included
 	// with errors_json flag.
 	Error string `json:"error,omitempty"`
+	// StartTLS is the plaintext protocol that was upgraded before the handshake
+	StartTLS string `json:"starttls,omitempty"`
 	// Version is the tls version responded by the server
 	Version string `json:"tls_version,omitempty"`
 	// Cipher is the cipher for the tls request
 	Cipher string `json:"cipher,omitempty"`
+	// PostQuantum is the post-quantum readiness of the key exchange and the
+	// leaf certificate
+	PostQuantum *PostQuantum `json:"post_quantum,omitempty"`
+	// ALPN is the application protocol negotiated with ALPN (e.g. h2, http/1.1),
+	// empty when the server selected none or no protocols were offered
+	ALPN string `json:"alpn,omitempty"`
 	// KeyExchange is the negotiated key exchange group (e.g. X25519, X25519MLKEM768, CurveP256).
 	// In TLS 1.3 the cipher suite name no longer encodes the key agreement
 	// mechanism; this field exposes ConnectionState.CurveID so security teams
@@ -234,6 +254,7 @@ type Response struct {
 	ServerName         string                 `json:"sni,omitempty"`
 	VersionEnum        []string               `json:"version_enum,omitempty"`
 	TlsCiphers         []TlsCiphers           `json:"cipher_enum,omitempty"`
+	GroupEnum          []string               `json:"group_enum,omitempty"`
 	ClientHello        *ztls.ClientHello      `json:"client_hello,omitempty"`
 	ServerHello        *ztls.ServerHello      `json:"servers_hello,omitempty"`
 	ClientCertRequired *bool                  `json:"client_cert_required,omitempty"`
@@ -329,8 +350,6 @@ type CertificateResponse struct {
 	IssuerCN string `json:"issuer_cn,omitempty"`
 	// IssuerOrg is the organization for cert issuer
 	IssuerOrg []string `json:"issuer_org,omitempty"`
-	// SignatureAlgorithm is the algorithm used to sign this certificate
-	SignatureAlgorithm string `json:"signature_algorithm"`
 	// Emails is a list of Emails for the certificate
 	Emails []string `json:"emails,omitempty"`
 	// FingerprintHash is the hashes for certificate
@@ -339,6 +358,13 @@ type CertificateResponse struct {
 	Certificate string `json:"certificate,omitempty"`
 	// WildCardCert is true if tls certificate is a wildcard certificate
 	WildCardCert bool `json:"wildcard_certificate,omitempty"`
+	// PublicKeyAlgorithm is the algorithm of the certificate public key (e.g. RSA, ECDSA)
+	PublicKeyAlgorithm string `json:"public_key_algorithm,omitempty"`
+	// PublicKeyBits is the size of the certificate public key in bits
+	PublicKeyBits int `json:"public_key_bits,omitempty"`
+	// SignatureAlgorithm is the algorithm the issuer signed the certificate with
+	// (e.g. SHA256-RSA), its OID when the parser does not know the algorithm
+	SignatureAlgorithm string `json:"signature_algorithm"`
 }
 
 // CertificateDistinguishedName is a distinguished certificate name
@@ -408,7 +434,9 @@ func IsSelfSigned(authorityKeyID, subjectKeyID []byte, SANs []string) bool {
 
 // IsMisMatchedCert returns true if cert names(subject common name + alternative names) does not contain host
 func IsMisMatchedCert(host string, alternativeNames []string) bool {
-	// a trailing dot on the host marks a fully qualified name, it is the same host
+	// A fully qualified host may end with a dot ("example.com."); it names the
+	// same host, so compare without it. Certificate names are taken as written,
+	// as crypto/x509 does: a dNSName with a trailing dot is not a valid name.
 	host = strings.TrimSuffix(host, ".")
 	if host == "" {
 		return true
@@ -457,14 +485,24 @@ func IsTLSRevoked(options *Options, cert *x509.Certificate) bool {
 	if !options.Revoked || cert == nil {
 		return options.HardFail
 	}
-	// cfssl reports every certificate outside its validity period as revoked
-	// without checking CRL or OCSP. Validity is reported separately, so give it
-	// a copy that is always within its validity period.
 	now := time.Now()
+	revoked, ok := isRevokedByCRL(cert, now)
+	if !ok {
+		return options.HardFail
+	}
+	if revoked {
+		return true
+	}
+	// cfssl checks OCSP only: without distribution points it fetches no CRL,
+	// so it adds nothing to its CRL cache, which is never pruned. It also
+	// reports every certificate outside its validity period as revoked without
+	// checking. Validity is reported separately, so give it a copy that is
+	// always within its validity period.
 	current := *cert
 	current.NotBefore, current.NotAfter = now.Add(-time.Hour), now.Add(time.Hour)
+	current.CRLDistributionPoints = nil
 
-	revoked, ok := revoke.VerifyCertificate(&current)
+	revoked, ok = revoke.VerifyCertificate(&current)
 	if !ok {
 		return options.HardFail
 	}
@@ -576,6 +614,19 @@ type ConnectOptions struct {
 	Ciphers     []string
 	CipherLevel []CipherSecLevel // Only used in cipher enum mode
 	EnumMode    EnumMode         // Enumeration Mode (version or ciphers)
+	// Context, when set, bounds the dial, the handshake and any enumeration
+	// of the connection, so a caller can cancel them. Nil means
+	// context.Background().
+	Context context.Context
+}
+
+// BaseContext returns the Context of the options, or context.Background()
+// when it is not set.
+func (o ConnectOptions) BaseContext() context.Context {
+	if o.Context != nil {
+		return o.Context
+	}
+	return context.Background()
 }
 
 // ParseASN1DNSequenceWithZpkixOrDefault return the parsed value of ASN1DNSequence or a default string value

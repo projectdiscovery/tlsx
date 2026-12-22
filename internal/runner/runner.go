@@ -45,6 +45,7 @@ type Runner struct {
 	fastDialer   *fastdialer.Dialer
 	options      *clients.Options
 	dnsclient    *dnsx.DNSX
+	ptrclient    *dnsx.DNSX // set only with -rev-ptr-sni
 	pdcpWriter   *pdcp.UploadWriter
 }
 
@@ -135,6 +136,16 @@ func New(options *clients.Options) (*Runner, error) {
 		return nil, err
 	}
 	runner.dnsclient = dnsclient
+
+	if options.ReversePtrSNI {
+		ptrOptions := dnsOptions
+		ptrOptions.QuestionTypes = []uint16{dns.TypePTR}
+		ptrclient, err := dnsx.New(ptrOptions)
+		if err != nil {
+			return nil, err
+		}
+		runner.ptrclient = ptrclient
+	}
 
 	outputWriter, err := output.New(options)
 	if err != nil {
@@ -412,6 +423,10 @@ func (r *Runner) processInputElementWorker(ctx context.Context, inputs chan task
 				gologger.Info().Msgf("Processing input %s:%s", task.host, task.port)
 			}
 
+			if task.sni == "" {
+				task.sni = r.reversePtrSNI(task.host)
+			}
+
 			response, err := tlsxService.ConnectWithOptions(task.host, task.ip, task.port, clients.ConnectOptions{SNI: task.sni})
 			if err != nil {
 				gologger.Warning().Msgf("Could not connect input %s: %s", task.Address(), err)
@@ -433,6 +448,21 @@ func (r *Runner) processInputElementWorker(ctx context.Context, inputs chan task
 			}
 		}
 	}
+}
+
+// reversePtrSNI returns the PTR name of an IP host to be used as SNI when
+// -rev-ptr-sni is set. It returns an empty string if there is nothing to use.
+func (r *Runner) reversePtrSNI(host string) string {
+	// -random-sni takes precedence over the PTR name
+	if r.ptrclient == nil || r.options.RandomForEmptyServerName || !iputil.IsIP(host) {
+		return ""
+	}
+	dnsData, err := r.ptrclient.QueryOne(host)
+	if err != nil || dnsData == nil || len(dnsData.PTR) == 0 {
+		gologger.Debug().Msgf("Could not get PTR record for %s: %v", host, err)
+		return ""
+	}
+	return strings.TrimSuffix(dnsData.PTR[0], ".")
 }
 
 // normalizeAndQueueInputs normalizes the inputs and queues them for execution
@@ -459,6 +489,9 @@ func (r *Runner) normalizeAndQueueInputs(inputs chan taskInput) error {
 				r.processCommaSeparatedTargets(text, inputs)
 			}
 		}
+		if err := scanner.Err(); err != nil {
+			return errkit.Wrap(err, "could not read input file")
+		}
 	}
 	if r.hasStdin {
 		scanner := bufio.NewScanner(os.Stdin)
@@ -466,6 +499,9 @@ func (r *Runner) normalizeAndQueueInputs(inputs chan taskInput) error {
 			if text := scanner.Text(); text != "" {
 				r.processCommaSeparatedTargets(text, inputs)
 			}
+		}
+		if err := scanner.Err(); err != nil {
+			return errkit.Wrap(err, "could not read stdin")
 		}
 	}
 	return nil
@@ -510,6 +546,7 @@ func (r *Runner) resolveFQDN(target string) ([]string, error) {
 
 // processInputItem processes a single input item
 func (r *Runner) processInputItem(input string, inputs chan taskInput) {
+	input = strings.TrimSpace(input)
 	// AS Input
 	if asn.IsASN(input) {
 		r.processInputASN(input, inputs)
@@ -526,6 +563,10 @@ func (r *Runner) processInputItem(input string, inputs chan taskInput) {
 	}
 	// Normal input
 	host, customPort := r.getHostPortFromInput(input)
+	if host == "" {
+		gologger.Warning().Msgf("Skipping input %q: could not find a host\n", input)
+		return
+	}
 	if customPort == "" {
 		for _, port := range r.options.Ports {
 			r.processInputItemWithSni(taskInput{host: host, port: port}, inputs)
@@ -550,8 +591,15 @@ func (r *Runner) processInputItemWithSni(task taskInput, inputs chan taskInput) 
 // If no ports are found, port field is left blank and user specified ports
 // are used.
 func (r *Runner) getHostPortFromInput(input string) (string, string) {
+	input = strings.TrimSpace(input)
 	host := input
 
+	if !strings.Contains(input, "://") {
+		// drop a path, query or fragment written after a bare host or host:port
+		if i := strings.IndexAny(host, "/?#"); i >= 0 {
+			host = host[:i]
+		}
+	}
 	if strings.Contains(input, "://") {
 		if parsed, err := url.Parse(input); err != nil {
 			return "", ""
@@ -603,6 +651,10 @@ func (r *Runner) processInputCIDR(input string, inputs chan taskInput) {
 // processInputForMultipleIPs processes single input if scanall and IPVersion flag is passed
 func (r *Runner) processInputForMultipleIPs(input string, inputs chan taskInput) {
 	host, customPort := r.getHostPortFromInput(input)
+	if host == "" {
+		gologger.Warning().Msgf("Skipping input %q: could not find a host\n", input)
+		return
+	}
 	// If the host is a Domain, then perform resolution and discover all IP's
 	ipList, err := r.resolveFQDN(host)
 	if err != nil {

@@ -11,6 +11,7 @@ import (
 	"github.com/projectdiscovery/tlsx/internal/runner"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/clients"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/openssl"
+	"github.com/projectdiscovery/tlsx/pkg/tlsx/starttls"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/tls"
 	"github.com/projectdiscovery/utils/errkit"
 	errorutils "github.com/projectdiscovery/utils/errors" //nolint
@@ -66,6 +67,7 @@ func readFlags(args ...string) error {
 
 	flagSet.CreateGroup("scan-mode", "Scan-Mode",
 		flagSet.StringVarP(&options.ScanMode, "scan-mode", "sm", "auto", "tls connection mode to use ("+strings.Join(availableScanModes, ", ")+")"),
+		flagSet.StringVar(&options.StartTLS, "starttls", "", "plaintext protocol to upgrade with starttls before the tls handshake ("+starttls.Names()+")"),
 		flagSet.BoolVarP(&options.CertsOnly, "pre-handshake", "ps", false, "enable pre-handshake tls connection (early termination) using ztls"),
 		flagSet.BoolVarP(&options.ScanAllIPs, "scan-all-ips", "sa", false, "scan all ips for a host (default false)"),
 		flagSet.StringSliceVarP(&options.IPVersion, "ip-version", "iv", nil, "ip version to use (4, 6) (default 4)", goflags.NormalizedStringSliceOptions),
@@ -76,6 +78,8 @@ func readFlags(args ...string) error {
 		flagSet.BoolVar(&options.CN, "cn", false, "display subject common names"),
 		flagSet.BoolVar(&options.SO, "so", false, "display subject organization name"),
 		flagSet.BoolVarP(&options.TLSVersion, "tls-version", "tv", false, "display used tls version"),
+		flagSet.BoolVarP(&options.NegotiatedProtocol, "negotiated-protocol", "np", false, "display the application protocol negotiated with ALPN"),
+		flagSet.BoolVarP(&options.PostQuantum, "post-quantum", "pq", false, "display post-quantum readiness of the key exchange and certificate (pq, hybrid, classical)"),
 		flagSet.BoolVar(&options.Cipher, "cipher", false, "display used cipher"),
 		flagSet.StringVar(&options.Hash, "hash", "", "display certificate fingerprint hashes (md5,sha1,sha256)"),
 		flagSet.BoolVar(&options.Jarm, "jarm", false, "display jarm fingerprint hash"),
@@ -85,6 +89,7 @@ func readFlags(args ...string) error {
 		flagSet.BoolVarP(&options.ProbeStatus, "probe-status", "tps", false, "display tls probe status"),
 		flagSet.BoolVarP(&options.TlsVersionsEnum, "version-enum", "ve", false, "enumerate and display supported tls versions"),
 		flagSet.BoolVarP(&options.TlsCiphersEnum, "cipher-enum", "ce", false, "enumerate and display supported cipher"),
+		flagSet.BoolVarP(&options.TlsGroupsEnum, "group-enum", "ge", false, "enumerate and display supported key exchange groups (ctls, auto scan mode)"),
 		flagSet.EnumSliceVarP(&options.TLsCipherLevel, "cipher-type", "ct", []goflags.EnumVariable{goflags.EnumVariable(0)}, "ciphers types to enumerate. possible values: all/secure/insecure/weak (comma-separated)", goflags.AllowdTypes{
 			"all":      goflags.EnumVariable(clients.All),
 			"weak":     goflags.EnumVariable(clients.Weak),
@@ -116,6 +121,7 @@ func readFlags(args ...string) error {
 		flagSet.StringVarP(&options.CACertificate, "cacert", "cc", "", "client certificate authority file"),
 		flagSet.StringSliceVarP(&options.Ciphers, "cipher-input", "ci", nil, "ciphers to use with tls connection", goflags.FileCommaSeparatedStringSliceOptions),
 		flagSet.StringSliceVarP(&options.TLSGroups, "tls-groups", "tg", nil, "key exchange groups to offer, ctls scan mode only ("+strings.Join(tls.SupportedTLSGroups, ",")+")", goflags.FileCommaSeparatedStringSliceOptions),
+		flagSet.StringSliceVar(&options.ALPN, "alpn", nil, "application protocols to offer with ALPN, ctls and ztls scan modes (e.g. h2,http/1.1)", goflags.FileCommaSeparatedStringSliceOptions),
 		flagSet.StringSliceVar(&options.ServerName, "sni", nil, "tls sni hostname to use", goflags.FileCommaSeparatedStringSliceOptions),
 		flagSet.BoolVarP(&options.RandomForEmptyServerName, "random-sni", "rs", false, "use random sni when empty"),
 		flagSet.BoolVarP(&options.ReversePtrSNI, "rev-ptr-sni", "rps", false, "perform reverse PTR to retrieve SNI from IP"),
@@ -131,7 +137,7 @@ func readFlags(args ...string) error {
 
 	flagSet.CreateGroup("optimizations", "Optimizations",
 		flagSet.IntVarP(&options.Concurrency, "concurrency", "c", 300, "number of concurrent threads to process"),
-		flagSet.IntVarP(&options.CipherConcurrency, "cipher-concurrency", "cec", 10, "cipher enum concurrency for each target"),
+		flagSet.IntVarP(&options.CipherConcurrency, "cipher-concurrency", "cec", 0, "cipher enum concurrency for each target (0 = 10, or 3 with -starttls)"),
 		flagSet.IntVar(&options.Timeout, "timeout", 5, "tls connection timeout in seconds"),
 		flagSet.IntVar(&options.Retries, "retry", 3, "number of retries to perform for failures"),
 		flagSet.StringVar(&options.Delay, "delay", "", "duration to wait between each connection per thread (eg: 200ms, 1s)"),
@@ -173,6 +179,9 @@ func readFlags(args ...string) error {
 	if err := validateTLSGroupsFlag(flagSet, options.TLSGroups); err != nil {
 		return err
 	}
+	if err := validateResolversFlag(flagSet, options.Resolvers); err != nil {
+		return err
+	}
 	hasStdin := fileutil.HasStdin()
 
 	// Validation: CT logs mode and input mode cannot be used together
@@ -201,9 +210,12 @@ func readFlags(args ...string) error {
 		}
 	}
 
-	// Validated after the config file is merged so that -hash values coming
-	// from -config are checked as well.
+	// Validated after the config file is merged so that -hash, -min-version,
+	// and -max-version coming from -config are checked as well.
 	if err := validateHashFlag(options.Hash); err != nil {
+		return err
+	}
+	if err := validateTLSVersionFlag(options.MinVersion, options.MaxVersion); err != nil {
 		return err
 	}
 	return nil
@@ -215,6 +227,40 @@ func init() {
 	if os.Getenv("DEBUG") != "" {
 		errkit.EnableTrace = true
 	}
+}
+
+// supportedTLSVersions lists the values -min-version and -max-version accept,
+// ordered from oldest to newest so a min/max pair can be compared.
+var supportedTLSVersions = []string{"ssl30", "tls10", "tls11", "tls12", "tls13"}
+
+// validateTLSVersionFlag rejects unknown -min-version/-max-version values and a
+// minimum above the maximum. Unknown values used to fail per host deep in the
+// connect path, where the error was swallowed as a failed probe, so a typo made
+// the whole scan silently return nothing.
+func validateTLSVersionFlag(minVersion, maxVersion string) error {
+	indexOf := func(version string) int {
+		for i, supported := range supportedTLSVersions {
+			if supported == version {
+				return i
+			}
+		}
+		return -1
+	}
+	minIndex, maxIndex := -1, -1
+	if minVersion != "" {
+		if minIndex = indexOf(minVersion); minIndex < 0 {
+			return errkit.Newf("min-version: unsupported version %q (supported: %s)", minVersion, strings.Join(supportedTLSVersions, ","))
+		}
+	}
+	if maxVersion != "" {
+		if maxIndex = indexOf(maxVersion); maxIndex < 0 {
+			return errkit.Newf("max-version: unsupported version %q (supported: %s)", maxVersion, strings.Join(supportedTLSVersions, ","))
+		}
+	}
+	if minIndex >= 0 && maxIndex >= 0 && minIndex > maxIndex {
+		return errkit.Newf("min-version %q is newer than max-version %q", minVersion, maxVersion)
+	}
+	return nil
 }
 
 // supportedHashAlgorithms lists the certificate hashes that -hash can print.
@@ -232,6 +278,25 @@ func validateHashFlag(hashOption string) error {
 		if !slices.Contains(supportedHashAlgorithms, algorithm) {
 			return errkit.Newf("hash: unsupported algorithm %q (supported: %s)", algorithm, strings.Join(supportedHashAlgorithms, ","))
 		}
+	}
+	return nil
+}
+
+// validateResolversFlag rejects an explicitly supplied -r value that parses to
+// no resolvers (e.g. an empty file or a value made of commas), which would
+// otherwise silently fall back to the default resolvers.
+func validateResolversFlag(flagSet *goflags.FlagSet, resolvers []string) error {
+	if len(resolvers) > 0 {
+		return nil
+	}
+	var supplied bool
+	flagSet.CommandLine.Visit(func(f *flag.Flag) {
+		if f.Name == "resolvers" || f.Name == "r" {
+			supplied = true
+		}
+	})
+	if supplied {
+		return errkit.New("resolvers requires at least one resolver")
 	}
 	return nil
 }

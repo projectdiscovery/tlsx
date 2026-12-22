@@ -2,21 +2,33 @@ package jarm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
 	"time"
 
 	gojarm "github.com/hdm/jarm-go"
-	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/utils/conn/connpool"
 )
 
-const poolCount = 3
+const (
+	poolCount        = 3
+	emptyProbeResult = "|||"
+)
 
 // fingerprint probes a single host/port
-func HashWithDialer(dialer *fastdialer.Dialer, host string, port int, duration int) (string, error) {
+func HashWithDialer(dialer connpool.Dialer, host string, port int, duration int) (string, error) {
+	return HashWithDialerContext(context.Background(), dialer, host, port, duration)
+}
+
+// HashWithDialerContext is HashWithDialer bounded by ctx: once ctx is done no
+// new probe starts and a probe that is waiting on the server is interrupted.
+func HashWithDialerContext(ctx context.Context, dialer connpool.Dialer, host string, port int, duration int) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	results := []string{}
 	addr := net.JoinHostPort(host, fmt.Sprintf("%d", port))
 
@@ -26,7 +38,7 @@ func HashWithDialer(dialer *fastdialer.Dialer, host string, port int, duration i
 	timeout := time.Duration(duration) * time.Second
 
 	// using connection pool as we need multiple probes
-	pool, err := connpool.NewOneTimePool(context.Background(), addr, poolCount)
+	pool, err := connpool.NewOneTimePool(ctx, addr, poolCount)
 	if err != nil {
 		return "", err
 	}
@@ -34,24 +46,31 @@ func HashWithDialer(dialer *fastdialer.Dialer, host string, port int, duration i
 
 	defer pool.Close() //nolint
 	go func() {
-		if err := pool.Run(); err != nil {
+		if err := pool.Run(); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 			gologger.Error().Msgf("tlsx: jarm: failed to run connection pool: %v", err)
 		}
 	}() //nolint
 
 	for _, probe := range gojarm.GetProbes(host, port) {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 		func() {
-			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			probeCtx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
 
-			conn, err := pool.Acquire(ctx)
+			conn, err := pool.Acquire(probeCtx)
 			if err != nil || conn == nil {
+				results = append(results, emptyProbeResult)
 				return
 			}
+			// unblock the write and read below as soon as ctx is done
+			stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+			defer stop()
 			_ = conn.SetWriteDeadline(time.Now().Add(timeout))
 			_, err = conn.Write(gojarm.BuildProbe(probe))
 			if err != nil {
-				results = append(results, "")
+				results = append(results, emptyProbeResult)
 				_ = conn.Close()
 				return
 			}
@@ -61,11 +80,14 @@ func HashWithDialer(dialer *fastdialer.Dialer, host string, port int, duration i
 			_ = conn.Close()
 			ans, err := gojarm.ParseServerHello(buff, probe)
 			if err != nil {
-				results = append(results, "")
+				results = append(results, emptyProbeResult)
 				return
 			}
 			results = append(results, ans)
 		}()
+	}
+	if ctx.Err() != nil {
+		return "", ctx.Err()
 	}
 	hash := gojarm.RawHashToFuzzyHash(strings.Join(results, ","))
 	return hash, nil

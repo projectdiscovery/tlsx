@@ -48,7 +48,18 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 		return nil, errkit.New("no tls client available available for auto mode")
 	}
 	var errStack error
+	// stopped returns the error to give up with once the caller cancelled
+	// the connection, so no further engine or retry is tried.
+	stopped := func() error {
+		if ctxErr := options.BaseContext().Err(); ctxErr != nil {
+			return multierr.Combine(errStack, err, ztlsErr, opensslErr, ctxErr)
+		}
+		return nil
+	}
 	for retryCounter < maxRetries {
+		if stopErr := stopped(); stopErr != nil {
+			return nil, stopErr
+		}
 		if c.tlsClient != nil {
 			if response, err = c.tlsClient.ConnectWithOptions(hostname, ip, port, options); err == nil {
 				response.TLSConnection = "ctls"
@@ -56,6 +67,9 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 				return response, nil
 			}
 			retryCounter++
+			if stopErr := stopped(); stopErr != nil {
+				return nil, stopErr
+			}
 		}
 		if c.ztlsClient != nil {
 			if response, ztlsErr = c.ztlsClient.ConnectWithOptions(hostname, ip, port, options); ztlsErr == nil {
@@ -64,6 +78,9 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 				return response, nil
 			}
 			retryCounter++
+			if stopErr := stopped(); stopErr != nil {
+				return nil, stopErr
+			}
 		}
 		if c.opensslClient != nil {
 			if response, opensslErr = c.opensslClient.ConnectWithOptions(hostname, ip, port, options); opensslErr == nil {
@@ -75,8 +92,14 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 				opensslErr = nil
 			}
 			retryCounter++
+			if stopErr := stopped(); stopErr != nil {
+				return nil, stopErr
+			}
 		}
 		errStack = multierr.Combine(errStack, err, ztlsErr, opensslErr)
+	}
+	if stopErr := stopped(); stopErr != nil {
+		return nil, stopErr
 	}
 	return nil, errStack
 }
@@ -96,13 +119,25 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 	}
 
 	for _, v := range allClients {
+		if options.BaseContext().Err() != nil {
+			break
+		}
 		if res, _ := v.EnumerateCiphers(hostname, ip, port, options); len(res) > 0 {
 			ciphersFound = append(ciphersFound, res...)
 		}
 	}
 
 	//Dedupe and return
-	return sliceutil.Dedupe(ciphersFound), nil
+	return sliceutil.Dedupe(ciphersFound), options.BaseContext().Err()
+}
+
+// EnumerateGroups enumerates key exchange groups with ctls, the only engine
+// that can restrict the groups it offers.
+func (c *Client) EnumerateGroups(hostname, ip, port string, options clients.ConnectOptions) ([]string, error) {
+	if c.tlsClient == nil {
+		return nil, errkit.New("ctls client not available for group enumeration")
+	}
+	return c.tlsClient.EnumerateGroups(hostname, ip, port, options)
 }
 
 // SupportedTLSVersions returns the list of supported tls versions by all engines

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/projectdiscovery/tlsx/pkg/tlsx/starttls"
 	"github.com/projectdiscovery/utils/errkit"
 	iputil "github.com/projectdiscovery/utils/ip"
 	mapsutil "github.com/projectdiscovery/utils/maps"
@@ -40,7 +41,9 @@ func Convertx509toResponse(options *Options, hostname string, cert *x509.Certifi
 			SHA1:   SHA1Fingerprint(cert.Raw),
 			SHA256: SHA256Fingerprint(cert.Raw),
 		},
-		Serial: FormatToSerialNumber(cert.SerialNumber),
+		Serial:             FormatToSerialNumber(cert.SerialNumber),
+		PublicKeyAlgorithm: AlgorithmName(cert.PublicKeyAlgorithm),
+		PublicKeyBits:      PublicKeyBits(cert.PublicKey),
 	}
 	response.IssuerDN = ParseASN1DNSequenceWithZpkixOrDefault(cert.RawIssuer, cert.Issuer.String())
 	response.SubjectDN = ParseASN1DNSequenceWithZpkixOrDefault(cert.RawSubject, cert.Subject.String())
@@ -126,6 +129,23 @@ func IntersectStringSlices(s1 []string, s2 []string) []string {
 	return res
 }
 
+// Dialer returns the dialer scan connections are opened with. With StartTLS
+// set, every connection it returns has completed the plaintext upgrade.
+func (o *Options) Dialer() starttls.ContextDialer {
+	if o.StartTLS == "" {
+		return o.Fastdialer
+	}
+	timeout := o.Timeout
+	if timeout <= 0 {
+		timeout = 5
+	}
+	return &starttls.Dialer{
+		Dialer:   o.Fastdialer,
+		Protocol: starttls.Protocol(o.StartTLS),
+		Timeout:  time.Duration(timeout) * time.Second,
+	}
+}
+
 // GetAddress return address string from user input
 func GetConn(ctx context.Context, hostname, ip, port string, inputOpts *Options) (net.Conn, error) {
 	var address string
@@ -138,18 +158,21 @@ func GetConn(ctx context.Context, hostname, ip, port string, inputOpts *Options)
 	if (hostname == "" && ip == "") || port == "" {
 		return nil, errkit.Newf("client requires valid address got port=%v,hostname=%v,ip=%v", port, hostname, ip)
 	}
-	rawConn, err := inputOpts.Fastdialer.Dial(ctx, "tcp", address)
+	rawConn, err := inputOpts.Dialer().Dial(ctx, "tcp", address)
 	if err != nil {
 		return nil, errkit.Wrap(err, "could not dial address")
 	}
 	if rawConn == nil {
 		return nil, errkit.Newf("could not connect to %s", address)
 	}
-	if inputOpts.Timeout == 0 {
-		inputOpts.Timeout = 5
+	// the options are shared by every scan worker, so the default is applied
+	// to a local value instead of being written back
+	timeout := inputOpts.Timeout
+	if timeout == 0 {
+		timeout = 5
 	}
 	// will set both read and write deadline
-	err = rawConn.SetDeadline(time.Now().Add(time.Duration(inputOpts.Timeout) * time.Second))
+	err = rawConn.SetDeadline(time.Now().Add(time.Duration(timeout) * time.Second))
 	return rawConn, err
 }
 

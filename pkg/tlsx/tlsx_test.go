@@ -1,7 +1,12 @@
 package tlsx_test
 
 import (
+	ctls "crypto/tls"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -139,5 +144,68 @@ func TestNewScanMode(t *testing.T) {
 				t.Errorf("ScanMode after New() = %q, want it unchanged", opts.ScanMode)
 			}
 		})
+	}
+}
+
+// TestGroupEnumScanMode ensures group enumeration is refused by the engines
+// that cannot restrict the groups they offer, instead of returning nothing.
+func TestGroupEnumScanMode(t *testing.T) {
+	dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dialer.Close()
+
+	for _, mode := range []string{"ztls", "openssl"} {
+		if _, err := tlsx.New(&clients.Options{ScanMode: mode, TlsGroupsEnum: true, Fastdialer: dialer}); err == nil {
+			t.Errorf("expected error for group enum with scan mode %q", mode)
+		}
+	}
+	for _, mode := range []string{"", "ctls", "auto"} {
+		if _, err := tlsx.New(&clients.Options{ScanMode: mode, TlsGroupsEnum: true, Fastdialer: dialer}); err != nil {
+			t.Errorf("unexpected error for group enum with scan mode %q: %v", mode, err)
+		}
+	}
+}
+
+// TestConnectGroupEnum ensures the service fills Response.GroupEnum only when
+// group enumeration is requested.
+func TestConnectGroupEnum(t *testing.T) {
+	dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dialer.Close()
+
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	server.TLS = &ctls.Config{CurvePreferences: []ctls.CurveID{ctls.X25519, ctls.CurveP256}}
+	server.StartTLS()
+	defer server.Close()
+	u, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := u.Hostname()
+
+	for _, mode := range []string{"ctls", "auto"} {
+		for _, enum := range []bool{true, false} {
+			t.Run(mode+"/enum="+strconv.FormatBool(enum), func(t *testing.T) {
+				client, err := tlsx.New(&clients.Options{ScanMode: mode, TlsGroupsEnum: enum, Retries: 1, Timeout: 5, Fastdialer: dialer})
+				if err != nil {
+					t.Fatal(err)
+				}
+				resp, err := client.ConnectWithOptions(host, host, u.Port(), clients.ConnectOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var want []string
+				if enum {
+					want = []string{"X25519", "CurveP256"}
+				}
+				if !slices.Equal(resp.GroupEnum, want) {
+					t.Errorf("expected group enum %v, got %v", want, resp.GroupEnum)
+				}
+			})
+		}
 	}
 }
