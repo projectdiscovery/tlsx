@@ -24,6 +24,16 @@ var resolverFileExtensions = map[string]struct{}{
 	".yaml": {},
 }
 
+// normalizeResolverEntry trims whitespace and drops comments from a resolver
+// entry. The flag reads resolver files as raw lines, so comment and padded
+// entries from a list file reach validation unchanged.
+func normalizeResolverEntry(resolver string) string {
+	return stringsutil.NormalizeWithOptions(resolver, stringsutil.NormalizeOptions{
+		StripComments: true,
+		TrimSpaces:    true,
+	})
+}
+
 // isValidResolver reports whether resolver names a DNS server tlsx can query.
 //
 // The value reaches retryabledns, which accepts an optional udp:, tcp:, dot:

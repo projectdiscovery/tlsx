@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/clients"
@@ -17,7 +18,24 @@ func Test_ValidateOptions_ResolverFile(t *testing.T) {
 		Resolvers: []string{"/nonexistent/resolvers.txt"},
 	}
 	runner := &Runner{options: options, hasStdinSet: true}
-	require.Error(t, runner.validateOptions(), "an unreadable resolvers file must be reported")
+	require.ErrorContains(t, runner.validateOptions(), "could not read resolvers file")
+}
+
+// Test_ValidateOptions_ResolverListEntries covers entries as the flag hands
+// them over: lines read from a resolver file are not trimmed or stripped of
+// comments, and comma separated values can carry padding too.
+func Test_ValidateOptions_ResolverListEntries(t *testing.T) {
+	for _, resolvers := range [][]string{
+		{"# cloudflare", "1.1.1.1"},
+		{"1.1.1.1 "},
+		{"1.1.1.1", " 8.8.8.8"},
+		{"1.1.1.1 # primary"},
+		{"# comment only"},
+	} {
+		options := &clients.Options{Inputs: []string{"example.com"}, Resolvers: resolvers}
+		runner := &Runner{options: options, hasStdinSet: true}
+		require.NoError(t, runner.validateOptions(), "%v", resolvers)
+	}
 }
 
 // Test_ValidateOptions_ResolverValue covers the resolver values the dialer
@@ -32,6 +50,7 @@ func Test_ValidateOptions_ResolverValue(t *testing.T) {
 		"[2001:4860:4860::8888]",
 		"[2001:4860:4860::8888]:53",
 		"dns.google",
+		"dns.google.",
 		"dns.google:53",
 		"localhost",
 		"unbound",
@@ -42,6 +61,7 @@ func Test_ValidateOptions_ResolverValue(t *testing.T) {
 		"fe80::1%1",
 		"fe80::1%eth0.conf",
 		"udp:dns.conf",
+		"tcp:dns.conf",
 		"tcp:dns.conf:53",
 		"dot:dns.conf",
 		"udp:1.1.1.1",
@@ -49,6 +69,8 @@ func Test_ValidateOptions_ResolverValue(t *testing.T) {
 		"dot:1.1.1.1:853",
 		"doh:https://cloudflare-dns.com/dns-query",
 		"doh:https://cloudflare-dns.com/dns-query:jsonapi",
+		"doh:https://cloudflare-dns.com/dns-query:get",
+		"doh:https://cloudflare-dns.com/dns-query:post",
 	} {
 		options := &clients.Options{Inputs: []string{"example.com"}, Resolvers: []string{resolver}}
 		runner := &Runner{options: options, hasStdinSet: true}
@@ -61,6 +83,10 @@ func Test_ValidateOptions_ResolverValue(t *testing.T) {
 		"1.1.1.1:abc",
 		"!!!:53",
 		"tcp:",
+		"-bad.example",
+		"bad..example",
+		strings.Repeat("a", 64) + ".example",
+		strings.Repeat("a.", 127) + "example",
 		"doh:not-a-url",
 		"doh:ftp://cloudflare-dns.com/dns-query",
 		"doh:https://127.0.0.1:99999/dns-query",

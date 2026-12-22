@@ -94,6 +94,10 @@ func (r *Runner) validateOptions() error {
 		}
 	}
 	for _, resolver := range r.options.Resolvers {
+		resolver = normalizeResolverEntry(resolver)
+		if resolver == "" {
+			continue
+		}
 		// -r takes a file or a comma separated list, so a path that could not
 		// be read arrives here as the path itself
 		if isResolverFilePath(resolver) {
