@@ -14,18 +14,24 @@ import (
 	"github.com/cloudflare/cfssl/revoke"
 )
 
-// maxCachedCRLEntries bounds the revoked serials kept across all cached CRLs.
-// cfssl keeps every fetched CRL for the life of the process; a long scan over
-// many CAs would keep growing. Least recently used CRLs are dropped first.
+// maxCachedCRLEntries bounds the revoked serials and per-CRL entries kept
+// across all cached CRLs. cfssl keeps every fetched CRL for the life of the
+// process; a long scan over many CAs would keep growing. Least recently used
+// CRLs are dropped first.
 const maxCachedCRLEntries = 1 << 20
+
+// maxFetchedBody bounds the CRL and issuer certificate responses read from a
+// certificate-controlled URL.
+const maxFetchedBody = 64 << 20
 
 // crlCache keeps the revoked serials of recently used CRLs, keyed by URL.
 type crlCache struct {
-	mu      sync.Mutex
-	entries int
-	order   *list.List // front is the most recently used
-	byURL   map[string]*list.Element
-	limit   int
+	mu       sync.Mutex
+	entries  int
+	order    *list.List // front is the most recently used
+	byURL    map[string]*list.Element
+	inflight map[string]*crlFetch
+	limit    int
 }
 
 type cachedCRL struct {
@@ -34,16 +40,32 @@ type cachedCRL struct {
 	revoked    map[string]struct{}
 }
 
+type crlFetch struct {
+	done chan struct{}
+	crl  *cachedCRL
+	err  error
+}
+
 func newCRLCache(limit int) *crlCache {
-	return &crlCache{order: list.New(), byURL: map[string]*list.Element{}, limit: limit}
+	return &crlCache{order: list.New(), byURL: map[string]*list.Element{}, inflight: map[string]*crlFetch{}, limit: limit}
 }
 
 var crls = newCRLCache(maxCachedCRLEntries)
+
+// cost charges one entry for each cached CRL, so CRLs without revoked serials
+// are still bounded.
+func crlCost(crl *cachedCRL) int {
+	return 1 + len(crl.revoked)
+}
 
 // get returns the cached CRL for url, unless it is missing or past its next update.
 func (c *crlCache) get(url string, now time.Time) *cachedCRL {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.getLocked(url, now)
+}
+
+func (c *crlCache) getLocked(url string, now time.Time) *cachedCRL {
 	element, ok := c.byURL[url]
 	if !ok {
 		return nil
@@ -63,12 +85,9 @@ func (c *crlCache) put(crl *cachedCRL) {
 	if element, ok := c.byURL[crl.url]; ok {
 		c.remove(element)
 	}
-	if len(crl.revoked) > c.limit {
-		return
-	}
 	c.byURL[crl.url] = c.order.PushFront(crl)
-	c.entries += len(crl.revoked)
-	for c.entries > c.limit {
+	c.entries += crlCost(crl)
+	for c.entries > c.limit && c.order.Len() > 1 {
 		c.remove(c.order.Back())
 	}
 }
@@ -76,7 +95,37 @@ func (c *crlCache) put(crl *cachedCRL) {
 func (c *crlCache) remove(element *list.Element) {
 	crl := c.order.Remove(element).(*cachedCRL)
 	delete(c.byURL, crl.url)
-	c.entries -= len(crl.revoked)
+	c.entries -= crlCost(crl)
+}
+
+// fetch loads a CRL after a cache miss. Concurrent misses for the same URL
+// share one download and parse.
+func (c *crlCache) fetch(cert *x509.Certificate, url string, now time.Time) (*cachedCRL, error) {
+	c.mu.Lock()
+	if crl := c.getLocked(url, now); crl != nil {
+		c.mu.Unlock()
+		return crl, nil
+	}
+	if call, ok := c.inflight[url]; ok {
+		c.mu.Unlock()
+		<-call.done
+		return call.crl, call.err
+	}
+	call := &crlFetch{done: make(chan struct{})}
+	c.inflight[url] = call
+	c.mu.Unlock()
+
+	crl, err := fetchCRL(cert, url)
+	if err == nil && now.Before(crl.nextUpdate) {
+		c.put(crl)
+	}
+
+	c.mu.Lock()
+	delete(c.inflight, url)
+	call.crl, call.err = crl, err
+	close(call.done)
+	c.mu.Unlock()
+	return crl, err
 }
 
 // isRevokedByCRL checks cert against each of its CRL distribution points, the
@@ -91,11 +140,8 @@ func isRevokedByCRL(cert *x509.Certificate, now time.Time) (revoked, ok bool) {
 		crl := crls.get(distributionPoint, now)
 		if crl == nil {
 			var err error
-			if crl, err = fetchCRL(cert, distributionPoint); err != nil {
+			if crl, err = crls.fetch(cert, distributionPoint, now); err != nil {
 				return false, false
-			}
-			if now.Before(crl.nextUpdate) {
-				crls.put(crl)
 			}
 		}
 		if _, found := crl.revoked[serial]; found {
@@ -156,5 +202,12 @@ func httpGet(target string) ([]byte, error) {
 	if resp.StatusCode >= http.StatusMultipleChoices {
 		return nil, errors.New("unexpected status " + resp.Status)
 	}
-	return io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxFetchedBody+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > maxFetchedBody {
+		return nil, errors.New("response body too large")
+	}
+	return body, nil
 }
