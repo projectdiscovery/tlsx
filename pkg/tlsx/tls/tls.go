@@ -127,6 +127,10 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 		defer cancel()
 	}
 
+	if c.options.QUIC {
+		return c.connectQUIC(ctx, hostname, ip, port, config)
+	}
+
 	// setup a net conn
 	rawConn, err := clients.GetConn(ctx, hostname, ip, port, c.options)
 	if err != nil {
@@ -167,7 +171,22 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 		_ = conn.Close()
 	}()
 
-	connectionState := conn.ConnectionState()
+	resolvedIP, _, err := net.SplitHostPort(rawConn.RemoteAddr().String())
+	if err != nil {
+		return nil, err
+	}
+	response, err := c.newResponse(hostname, resolvedIP, port, config.ServerName, conn.ConnectionState())
+	if err != nil {
+		return nil, err
+	}
+	if response.Version != "tls13" {
+		response.ClientCertRequired = &clientCertRequired
+	}
+	return response, nil
+}
+
+// newResponse reports a completed handshake, whichever transport carried it
+func (c *Client) newResponse(hostname, resolvedIP, port, serverName string, connectionState tls.ConnectionState) (*clients.Response, error) {
 	if len(connectionState.PeerCertificates) == 0 {
 		return nil, errorutil.New("no certificates returned by server") //nolint
 	}
@@ -187,11 +206,6 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 	leafCertificate := connectionState.PeerCertificates[0]
 	certificateChain := connectionState.PeerCertificates[1:]
 
-	resolvedIP, _, err := net.SplitHostPort(rawConn.RemoteAddr().String())
-	if err != nil {
-		return nil, err
-	}
-
 	now := time.Now()
 	response := &clients.Response{
 		Timestamp:           &now,
@@ -206,17 +220,13 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 		ConfiguredGroups:    slices.Clone(c.configuredGroups),
 		TLSConnection:       "ctls",
 		CertificateResponse: clients.Convertx509toResponse(c.options, hostname, leafCertificate, c.options.Cert),
-		ServerName:          config.ServerName,
+		ServerName:          serverName,
 	}
 	response.Untrusted = clients.IsUntrustedCA(certificateChain)
 	if c.options.TLSChain {
 		for _, cert := range certificateChain {
 			response.Chain = append(response.Chain, clients.Convertx509toResponse(c.options, hostname, cert, c.options.Cert))
 		}
-	}
-
-	if response.Version != "tls13" {
-		response.ClientCertRequired = &clientCertRequired
 	}
 	return response, nil
 }

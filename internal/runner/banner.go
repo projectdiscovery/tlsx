@@ -7,6 +7,7 @@ import (
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/gologger/levels"
+	"github.com/projectdiscovery/tlsx/pkg/tlsx"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/starttls"
 	"github.com/projectdiscovery/utils/errkit"
 	fileutil "github.com/projectdiscovery/utils/file"
@@ -47,6 +48,11 @@ func (r *Runner) validateOptions() error {
 	}
 	if r.options.Timeout <= 0 {
 		r.options.Timeout = 5
+	}
+	switch r.options.ScanMode {
+	case "", "ctls", "ztls", "openssl", "auto":
+	default:
+		return errkit.Newf("scan mode %v not supported (supported: ctls, ztls, openssl, auto)", r.options.ScanMode)
 	}
 	if r.options.StartTLS != "" {
 		protocol, err := starttls.Parse(r.options.StartTLS)
@@ -94,6 +100,12 @@ func (r *Runner) validateOptions() error {
 			return errkit.Newf("invalid port %q (expected a number between 1 and 65535)", port)
 		}
 	}
+	if r.options.QUIC {
+		// before ztls is forced below, so the error names the flag that was set
+		if err := tlsx.ValidateQUIC(r.options); err != nil {
+			return err
+		}
+	}
 	var resolvers []string
 	for _, entry := range r.options.Resolvers {
 		// comment stripping cuts a path at its first '#', so a list file name
@@ -127,6 +139,14 @@ func (r *Runner) validateOptions() error {
 	}
 	if r.options.CertsOnly || r.options.Ja3 || r.options.Ja3s {
 		r.options.ScanMode = "ztls" // force setting ztls when using certs-only
+	}
+	if r.options.QUIC {
+		switch r.options.ScanMode {
+		case "", "auto":
+			r.options.ScanMode = "ctls"
+		case "ztls", "openssl":
+			return errkit.Newf("quic is only supported with ctls scan mode, got %v", r.options.ScanMode)
+		}
 	}
 	if len(r.options.TLSGroups) > 0 && r.options.ScanMode != "ctls" {
 		return errkit.New("tls-groups can only be used with ctls scan mode (-sm ctls)")

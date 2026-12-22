@@ -72,6 +72,7 @@ INPUT:
 SCAN-MODE:
    -sm, -scan-mode string     tls connection mode to use (ctls, ztls, openssl, auto) (default "auto")
    -starttls string           plaintext protocol to upgrade with starttls before the tls handshake (smtp, imap, pop3, ftp, ldap, postgres)
+   -quic                      scan tls over quic (udp) instead of tcp, as used by http/3 (ctls scan mode)
    -ps, -pre-handshake        enable pre-handshake tls connection (early termination) using ztls
    -sa, -scan-all-ips         scan all ips for a host (default false)
    -iv, -ip-version string[]  ip version to use (4, 6) (default 4)
@@ -517,6 +518,17 @@ $ tlsx -u db.example.com -p 5432 -starttls postgres -json
 ```
 
 The upgrade applies to every scan mode and to JARM, version, cipher and group enumeration. In `openssl` mode the protocol must also be supported by the installed binary. Cipher enumeration defaults to 3 concurrent connections with `-starttls`, since mail servers often throttle clients that open many connections; use `-cipher-concurrency` to change it.
+
+### QUIC
+
+HTTP/3 endpoints run the TLS 1.3 handshake inside QUIC, on UDP, and can present a different certificate, ALPN or key exchange than the same host does over TCP. The `-quic` flag scans that endpoint and adds the negotiated QUIC version to the JSON output as `quic_version`:
+
+```console
+$ tlsx -u cloudflare.com -quic -json -silent | jq -c '{host, tls_version, alpn, quic_version}'
+{"host":"cloudflare.com","tls_version":"tls13","alpn":"h3","quic_version":"v1"}
+```
+
+`h3` is offered unless `-alpn` names other protocols. `-quic` uses the `ctls` scan mode and cannot be combined with `-starttls`, `-proxy`, `-jarm`, the version, cipher and group enumeration, the ztls-only options (`-ps`, `-ja3`, `-ja3s`, `-ch`, `-sh`), `-cipher-input` or a `-max-version` below `tls13`.
 
 ### OpenSSL
 

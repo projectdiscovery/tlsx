@@ -466,6 +466,37 @@ func Test_TLSGroupsRequireCTLS(t *testing.T) {
 		}
 	}
 
+	// -quic forces ctls, so tls-groups must pass validation under the default
+	// auto scan mode before workers call tlsx.New.
+	for _, mode := range []string{"auto", ""} {
+		options := &clients.Options{Inputs: []string{"example.com"}, ScanMode: mode, QUIC: true, TLSGroups: []string{"CurveP256"}}
+		runner := &Runner{options: options, hasStdinSet: true}
+		require.NoError(t, runner.validateOptions(), mode)
+		require.Equal(t, "ctls", options.ScanMode, mode)
+	}
+
+	// the runner forces ztls for these flags, so the error must name the flag
+	// the user set and not a scan mode they never chose
+	for name, options := range map[string]*clients.Options{
+		"pre-handshake": {CertsOnly: true, ScanMode: "auto"},
+		"ja3":           {Ja3: true, ScanMode: "auto"},
+		"ja3s":          {Ja3s: true, ScanMode: "ctls"},
+	} {
+		options.Inputs = []string{"example.com"}
+		options.QUIC = true
+		runner := &Runner{options: options, hasStdinSet: true}
+		err := runner.validateOptions()
+		require.ErrorContains(t, err, name+" is not supported with quic", name)
+		require.NotContains(t, err.Error(), "ztls", name)
+	}
+
+	// quic accepts only ctls, auto or the empty default
+	for _, mode := range []string{"ztls", "openssl", "ctlz"} {
+		options := &clients.Options{Inputs: []string{"example.com"}, ScanMode: mode, QUIC: true}
+		runner := &Runner{options: options, hasStdinSet: true}
+		require.Error(t, runner.validateOptions(), mode)
+	}
+
 	// ja3 forces ztls, which cannot honor tls-groups
 	options := &clients.Options{Inputs: []string{"example.com"}, ScanMode: "ctls", Ja3: true, TLSGroups: []string{"X25519"}}
 	runner := &Runner{options: options, hasStdinSet: true}

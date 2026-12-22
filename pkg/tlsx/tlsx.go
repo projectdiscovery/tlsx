@@ -4,6 +4,7 @@ import (
 	"context"
 	"sort"
 	"strconv"
+	"sync"
 
 	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/auto"
@@ -20,8 +21,9 @@ import (
 
 // Service is a service for tlsx module
 type Service struct {
-	options *clients.Options
-	client  clients.Implementation
+	options  *clients.Options
+	client   clients.Implementation
+	scanMode string
 }
 
 // groupEnumerator is implemented by the clients that can restrict the key
@@ -30,11 +32,93 @@ type groupEnumerator interface {
 	EnumerateGroups(hostname, ip, port string, options clients.ConnectOptions) ([]string, error)
 }
 
+// ValidateQUIC refuses options that have no quic implementation, so they
+// fail loudly instead of silently scanning over tcp or being ignored.
+func ValidateQUIC(options *clients.Options) error {
+	unsupported := ""
+	switch {
+	case options.CertsOnly:
+		unsupported = "pre-handshake"
+	case options.Ja3:
+		unsupported = "ja3"
+	case options.Ja3s:
+		unsupported = "ja3s"
+	case options.ClientHello:
+		unsupported = "client-hello"
+	case options.ServerHello:
+		unsupported = "server-hello"
+	case len(options.Ciphers) > 0:
+		// quic is tls 1.3 only, where crypto/tls ignores the configured suites
+		unsupported = "cipher-input"
+	case options.MaxVersion != "" && options.MaxVersion != "tls13":
+		unsupported = "max-version below tls13"
+	case options.StartTLS != "":
+		unsupported = "starttls"
+	case options.Proxy != "":
+		unsupported = "proxy"
+	case options.Jarm:
+		unsupported = "jarm"
+	case options.TlsVersionsEnum:
+		unsupported = "version-enum"
+	case options.TlsCiphersEnum:
+		unsupported = "cipher-enum"
+	case options.TlsGroupsEnum:
+		unsupported = "group-enum"
+	}
+	if unsupported != "" {
+		return errkit.Newf("%v is not supported with quic", unsupported)
+	}
+	return nil
+}
+
+// resolveScanMode validates the configured scan mode and returns the engine
+// actually used, without writing the default back into shared options.
+func resolveScanMode(options *clients.Options) (string, error) {
+	mode := options.ScanMode
+	switch mode {
+	case "", "ctls", "ztls", "openssl", "auto":
+	default:
+		// falling back to ctls would hide a typo behind a different tls engine
+		return "", errkit.Newf("scan mode %v not supported (supported: ctls, ztls, openssl, auto)", mode)
+	}
+	if options.QUIC {
+		switch mode {
+		case "ztls", "openssl":
+			return "", errkit.Newf("quic is only supported with ctls scan mode, got %v", mode)
+		case "", "auto":
+			// auto would fall back to engines that only speak tcp and report
+			// the tcp endpoint as if it were the quic one
+			mode = "ctls"
+		}
+	}
+	if mode == "" {
+		mode = "ctls"
+	}
+	return mode, nil
+}
+
+// newMu guards the options fields New fills in, so concurrent callers can
+// share one *clients.Options.
+var newMu sync.Mutex
+
 // New creates a new tlsx service module
 func New(options *clients.Options) (*Service, error) {
+	newMu.Lock()
+	defer newMu.Unlock()
+
+	if options.QUIC {
+		// before the scan mode, so a ztls-only option is named instead of ztls
+		if err := ValidateQUIC(options); err != nil {
+			return nil, err
+		}
+	}
+	mode, err := resolveScanMode(options)
+	if err != nil {
+		return nil, err
+	}
 	// other backends don't support restricting key exchange groups, and auto
 	// mode could silently fall back to an unrestricted handshake
-	if len(options.TLSGroups) > 0 && options.ScanMode != "ctls" && options.ScanMode != "" {
+	if len(options.TLSGroups) > 0 && mode != "ctls" {
 		return nil, errkit.Newf("tls-groups is only supported with ctls scan mode, got %v", options.ScanMode)
 	}
 	if options.StartTLS != "" {
@@ -46,9 +130,9 @@ func New(options *clients.Options) (*Service, error) {
 			options.StartTLS = normalized
 		}
 	}
-
 	service := &Service{
-		options: options,
+		options:  options,
+		scanMode: mode,
 	}
 	if options.Fastdialer == nil {
 		var err error
@@ -58,8 +142,7 @@ func New(options *clients.Options) (*Service, error) {
 		}
 	}
 
-	var err error
-	switch options.ScanMode {
+	switch mode {
 	case "ztls":
 		service.client, err = ztls.New(options)
 	case "ctls":
@@ -68,18 +151,12 @@ func New(options *clients.Options) (*Service, error) {
 		service.client, err = openssl.New(options)
 	case "auto":
 		service.client, err = auto.New(options)
-	case "":
-		service.client, err = tls.New(options)
-		options.ScanMode = "ctls"
-	default:
-		// falling back to ctls would hide a typo behind a different tls engine
-		return nil, errkit.Newf("scan mode %v not supported (supported: ctls, ztls, openssl, auto)", options.ScanMode)
 	}
 	if err != nil {
 		return nil, errorutil.NewWithTag("auto", "could not create tls service").Wrap(err) //nolint
 	}
 	if _, ok := service.client.(groupEnumerator); options.TlsGroupsEnum && !ok {
-		return nil, errkit.Newf("group-enum is not supported with %v scan mode (supported: ctls, auto)", options.ScanMode)
+		return nil, errkit.Newf("group-enum is not supported with %v scan mode (supported: ctls, auto)", mode)
 	}
 	return service, nil
 }
@@ -114,10 +191,14 @@ func (s *Service) ConnectWithOptions(host, ip, port string, options clients.Conn
 		return nil, errorutil.NewWithTag("tlsx", "tlsx requires valid address got port=%v,hostname=%v,ip=%v", port, host, ip) //nolint
 	}
 
-	if s.options.ScanMode != "auto" && s.options.ScanMode != "" {
+	if s.scanMode != "auto" {
 		// auto mode uses different modes as fallback
 		// hence that can be considered as retry
-		for i := 0; i < s.options.Retries; i++ {
+		attempts := s.options.Retries
+		if attempts < 1 {
+			attempts = 1
+		}
+		for i := 0; i < attempts; i++ {
 			if ctxErr := options.BaseContext().Err(); ctxErr != nil {
 				if err == nil {
 					err = ctxErr
