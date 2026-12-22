@@ -30,7 +30,6 @@ func Test_ValidateOptions_ResolverListEntries(t *testing.T) {
 		{"1.1.1.1 "},
 		{"1.1.1.1", " 8.8.8.8"},
 		{"1.1.1.1 # primary"},
-		{"# comment only"},
 	} {
 		options := &clients.Options{Inputs: []string{"example.com"}, Resolvers: resolvers}
 		runner := &Runner{options: options, hasStdinSet: true}
@@ -100,5 +99,37 @@ func Test_ValidateOptions_ResolverValue(t *testing.T) {
 		options := &clients.Options{Inputs: []string{"example.com"}, Resolvers: []string{resolver}}
 		runner := &Runner{options: options, hasStdinSet: true}
 		require.Error(t, runner.validateOptions(), resolver)
+	}
+}
+
+// Test_ValidateOptions_ResolverNormalized covers what the dialer is handed:
+// comments, padding and blank lines are removed, not just tolerated.
+func Test_ValidateOptions_ResolverNormalized(t *testing.T) {
+	options := &clients.Options{
+		Inputs:    []string{"example.com"},
+		Resolvers: []string{"# cloudflare", " 1.1.1.1", "8.8.8.8 # google", "  ", "9.9.9.9"},
+	}
+	runner := &Runner{options: options, hasStdinSet: true}
+	require.NoError(t, runner.validateOptions())
+	require.Equal(t, []string{"1.1.1.1", "8.8.8.8", "9.9.9.9"}, []string(options.Resolvers))
+}
+
+// Test_ValidateOptions_ResolverNoUsableEntry covers a list made only of
+// comments or blanks, which would otherwise fall back to the default resolvers.
+func Test_ValidateOptions_ResolverNoUsableEntry(t *testing.T) {
+	for _, resolvers := range [][]string{{"# comment only"}, {"# a", " "}} {
+		options := &clients.Options{Inputs: []string{"example.com"}, Resolvers: resolvers}
+		runner := &Runner{options: options, hasStdinSet: true}
+		require.ErrorContains(t, runner.validateOptions(), "at least one resolver", "%v", resolvers)
+	}
+}
+
+// Test_ValidateOptions_ResolverFileWithHash covers an unreadable list file
+// whose name has a hash, which comment stripping would cut to a valid host.
+func Test_ValidateOptions_ResolverFileWithHash(t *testing.T) {
+	for _, path := range []string{"resolvers#prod.txt", "/etc/resolvers#prod.txt"} {
+		options := &clients.Options{Inputs: []string{"example.com"}, Resolvers: []string{path}}
+		runner := &Runner{options: options, hasStdinSet: true}
+		require.ErrorContains(t, runner.validateOptions(), "could not read resolvers file", path)
 	}
 }

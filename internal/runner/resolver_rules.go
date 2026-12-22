@@ -34,6 +34,15 @@ func normalizeResolverEntry(resolver string) string {
 	})
 }
 
+// isHashedResolverFilePath reports whether an entry is a list file path whose
+// name has a '#': a single token that is not a comment line, which comment
+// stripping would otherwise cut down to a host name.
+func isHashedResolverFilePath(entry string) bool {
+	raw := strings.TrimSpace(entry)
+	return !strings.HasPrefix(raw, "#") && strings.Contains(raw, "#") &&
+		!strings.ContainsAny(raw, " \t") && isResolverFilePath(raw)
+}
+
 // isValidResolver reports whether resolver names a DNS server tlsx can query.
 //
 // The value reaches retryabledns, which accepts an optional udp:, tcp:, dot:

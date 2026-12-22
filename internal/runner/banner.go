@@ -3,6 +3,7 @@ package runner
 import (
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/gologger/levels"
@@ -93,8 +94,14 @@ func (r *Runner) validateOptions() error {
 			return errkit.Newf("invalid port %q (expected a number between 1 and 65535)", port)
 		}
 	}
-	for _, resolver := range r.options.Resolvers {
-		resolver = normalizeResolverEntry(resolver)
+	var resolvers []string
+	for _, entry := range r.options.Resolvers {
+		// comment stripping cuts a path at its first '#', so a list file name
+		// that carries one is checked as written
+		if isHashedResolverFilePath(entry) {
+			return errkit.Newf("could not read resolvers file %q", strings.TrimSpace(entry))
+		}
+		resolver := normalizeResolverEntry(entry)
 		if resolver == "" {
 			continue
 		}
@@ -106,6 +113,14 @@ func (r *Runner) validateOptions() error {
 		if !isValidResolver(resolver) {
 			return errkit.Newf("invalid resolver %q (expected an ip, ip:port, host:port, or a udp:, tcp:, dot: or doh: value)", resolver)
 		}
+		resolvers = append(resolvers, resolver)
+	}
+	if len(r.options.Resolvers) > 0 {
+		if len(resolvers) == 0 {
+			return errkit.New("resolvers requires at least one resolver")
+		}
+		// the dialer reads entries as written, so it gets the normalized ones
+		r.options.Resolvers = resolvers
 	}
 	if r.options.CertsOnly && (r.options.ScanMode != "ztls" && r.options.ScanMode != "auto") {
 		return errkit.New("scan-mode must be ztls or auto with certs-only option")
