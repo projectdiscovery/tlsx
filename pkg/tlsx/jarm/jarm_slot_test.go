@@ -80,7 +80,10 @@ func TestHashWithDialerContextKeepsProbeSlotsOnAcquireFailure(t *testing.T) {
 	addr := (&net.TCPAddr{IP: net.ParseIP(host), Port: port}).String()
 
 	answers := make([]string, len(probes))
-	for i := 1; i < len(probes); i++ {
+	for i := range poolCount {
+		answers[i] = emptyProbeResult
+	}
+	for i := poolCount; i < len(probes); i++ {
 		c, err := net.DialTimeout("tcp", addr, time.Second)
 		if err != nil {
 			t.Fatalf("probe %d dial: %v", i, err)
@@ -96,8 +99,11 @@ func TestHashWithDialerContextKeepsProbeSlotsOnAcquireFailure(t *testing.T) {
 		}
 	}
 	want := gojarm.RawHashToFuzzyHash(strings.Join(answers, ","))
-	shifted := gojarm.RawHashToFuzzyHash(strings.Join(answers[1:], ","))
-	t.Logf("answers[1:3]=%q want=%s shifted=%s", answers[1:3], want, shifted)
+	if want == gojarm.ZeroHash {
+		t.Fatalf("test setup failed: expected nonzero reference hash, got ZeroHash (%s)", want)
+	}
+	shifted := gojarm.RawHashToFuzzyHash(strings.Join(answers[poolCount:], ","))
+	t.Logf("answers[poolCount]=%q want=%s shifted=%s", answers[poolCount], want, shifted)
 	if want == shifted {
 		t.Fatalf("test setup failed: want == shifted == %q", want)
 	}
