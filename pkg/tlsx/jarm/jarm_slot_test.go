@@ -47,7 +47,7 @@ func startTestTLSServer(t *testing.T) (string, int) {
 				return
 			}
 			go func(c net.Conn) {
-				defer c.Close()
+				defer func() { _ = c.Close() }()
 				_ = c.(*tls.Conn).Handshake()
 			}(c)
 		}
