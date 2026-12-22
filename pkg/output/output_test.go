@@ -103,7 +103,7 @@ func TestStandardWriter_formatStandardPrefixWithProbes(t *testing.T) {
 			opts: &clients.Options{NoColor: true, SAN: true, TLSVersion: true},
 			resp: func() *clients.Response {
 				r := baseResp()
-				r.CertificateResponse.SubjectAN = nil
+				r.SubjectAN = nil
 				return r
 			},
 			want: "example.com:443 [TLS13]",
@@ -113,6 +113,46 @@ func TestStandardWriter_formatStandardPrefixWithProbes(t *testing.T) {
 			opts: &clients.Options{NoColor: true, TlsCiphersEnum: true, TLSVersion: true},
 			resp: baseResp,
 			want: "example.com:443 [TLS13]\nexample.com:443 [tls13] [TLS_AES_128_GCM_SHA256]\n",
+		},
+		{
+			name: "cipher enum with groups enum",
+			opts: &clients.Options{NoColor: true, TlsCiphersEnum: true, TlsGroupsEnum: true},
+			resp: func() *clients.Response {
+				r := baseResp()
+				r.GroupEnum = []string{"x25519", "secp256r1"}
+				return r
+			},
+			want: "example.com:443 [x25519,secp256r1]\nexample.com:443 [tls13] [TLS_AES_128_GCM_SHA256]\n",
+		},
+		{
+			name: "cipher enum with groups enum and tls version",
+			opts: &clients.Options{NoColor: true, TlsCiphersEnum: true, TlsGroupsEnum: true, TLSVersion: true},
+			resp: func() *clients.Response {
+				r := baseResp()
+				r.GroupEnum = []string{"x25519", "secp256r1"}
+				return r
+			},
+			want: "example.com:443 [TLS13]\nexample.com:443 [x25519,secp256r1]\nexample.com:443 [tls13] [TLS_AES_128_GCM_SHA256]\n",
+		},
+		{
+			name: "san with version enum",
+			opts: &clients.Options{NoColor: true, SAN: true, TlsVersionsEnum: true},
+			resp: func() *clients.Response {
+				r := baseResp()
+				r.VersionEnum = []string{"tls12", "tls13"}
+				return r
+			},
+			want: "example.com:443 [a.example.com]\nexample.com:443 [tls12,tls13]",
+		},
+		{
+			name: "version enum without san",
+			opts: &clients.Options{NoColor: true, TlsVersionsEnum: true},
+			resp: func() *clients.Response {
+				r := baseResp()
+				r.VersionEnum = []string{"tls12", "tls13"}
+				return r
+			},
+			want: "example.com:443 [tls12,tls13]",
 		},
 	}
 
