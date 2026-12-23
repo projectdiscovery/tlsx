@@ -570,5 +570,16 @@ func TestConnectQUICRejectsPerConnectionCiphers(t *testing.T) {
 		require.Nil(t, response)
 		require.ErrorContains(t, err, "cipher-input")
 		require.ErrorContains(t, err, "quic")
+
+		response, err = client.ConnectWithOptions(host, host, port, clients.ConnectOptions{
+			SNI:        quicCommonName,
+			EnumMode:   clients.Cipher,
+			VersionTLS: "tls13",
+			Ciphers:    []string{"TLS_AES_128_GCM_SHA256"},
+		})
+		require.Error(t, err)
+		require.Nil(t, response)
+		require.ErrorContains(t, err, "cipher-input")
+		require.ErrorContains(t, err, "quic")
 	})
 }
