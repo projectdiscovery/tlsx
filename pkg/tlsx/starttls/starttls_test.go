@@ -1,6 +1,7 @@
 package starttls_test
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"net"
@@ -89,14 +90,41 @@ func TestUpgradeAccepts(t *testing.T) {
 	}
 }
 
-// Servers that require a fully-qualified name or an address literal in EHLO
-// refuse "localhost".
-func TestSMTPIdentifiesWithAddressLiteral(t *testing.T) {
+// localAddrConn reports a chosen local address, standing in for a scanner
+// that reaches its targets from a private network.
+type localAddrConn struct {
+	net.Conn
+	local net.Addr
+}
+
+func (c localAddrConn) LocalAddr() net.Addr { return c.local }
+
+// EHLO must not tell every scanned server which address the scan came from.
+// Servers that require a fully-qualified name or an address literal refuse
+// "localhost", so the fixed name is a literal.
+func TestSMTPIdentifiesWithFixedAddressLiteral(t *testing.T) {
+	client, server := net.Pipe()
+	t.Cleanup(func() { _ = client.Close() })
 	commands := make(chan string, 2)
-	err := upgradeAgainst(t, starttls.SMTP, []string{"220 hi\r\n", "250 hi\r\n", "220 go\r\n"}, func(command string) {
-		commands <- command
-	})
-	require.NoError(t, err)
+	go func() {
+		defer func() { _ = server.Close() }()
+		reader := bufio.NewReader(server)
+		for _, reply := range []string{"220 hi\r\n", "250 hi\r\n", "220 go\r\n"} {
+			if _, err := server.Write([]byte(reply)); err != nil {
+				return
+			}
+			command, err := reader.ReadString('\n')
+			if err != nil {
+				return
+			}
+			commands <- command
+		}
+	}()
+	conn := localAddrConn{Conn: client, local: &net.TCPAddr{IP: net.ParseIP("192.0.2.10"), Port: 50000}}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, starttls.Upgrade(ctx, conn, starttls.SMTP))
 	require.Equal(t, "EHLO [127.0.0.1]\r\n", <-commands)
 }
 
