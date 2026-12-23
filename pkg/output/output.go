@@ -118,13 +118,18 @@ func (w *StandardWriter) formatStandard(output *clients.Response) ([]byte, error
 		return nil, errkit.New("empty certificate response")
 	}
 
-	if output.CertificateResponse == nil {
+	cert := output.CertificateResponse
+	// with -probe-status a failed connection is reported without a certificate
+	failed := cert == nil && output.Error != ""
+	if cert == nil && !failed {
 		return nil, errkit.New("empty leaf certificate")
 	}
-	cert := output.CertificateResponse
 	builder := &bytes.Buffer{}
 
 	if w.options.DisplayDns {
+		if failed {
+			return nil, nil
+		}
 		for _, hname := range cert.Domains {
 			if _, ok := globalDedupe.Get(hname); ok {
 				continue
@@ -149,6 +154,19 @@ func (w *StandardWriter) formatStandard(output *clients.Response) ([]byte, error
 	}
 	outputPrefix := builder.String()
 	builder.Reset()
+
+	if failed {
+		builder.WriteString(outputPrefix)
+		builder.WriteString(" [")
+		builder.WriteString(w.aurora.Red("failed").String())
+		builder.WriteString("]")
+		if w.options.ServerName != nil {
+			builder.WriteString(" [")
+			builder.WriteString(w.aurora.Blue(output.ServerName).String())
+			builder.WriteString("]")
+		}
+		return builder.Bytes(), nil
+	}
 
 	var names []string
 	if w.options.SAN {
