@@ -19,8 +19,12 @@ import (
 )
 
 var (
-	cfgFile string
-	options = &clients.Options{}
+	cfgFile        string
+	options        = &clients.Options{}
+	runHealthCheck = func(flagSet *goflags.FlagSet) {
+		gologger.Print().Msgf("%s\n", runner.DoHealthCheck(flagSet))
+		os.Exit(0)
+	}
 )
 
 func main() {
@@ -183,6 +187,20 @@ func readFlags(args ...string) error {
 	if err := validateResolversFlag(flagSet, options.Resolvers); err != nil {
 		return err
 	}
+
+	// Merge the config file before health check, input checks, and CT logs
+	// defaults so options set via -config take effect before those checks.
+	if cfgFile != "" {
+		if err := flagSet.MergeConfigFile(cfgFile); err != nil {
+			return errkit.Wrapf(err, "could not read config file")
+		}
+	}
+
+	if options.HealthCheck {
+		runHealthCheck(flagSet)
+		return nil
+	}
+
 	hasStdin := fileutil.HasStdin()
 
 	// Validation: CT logs mode and input mode cannot be used together
@@ -198,17 +216,6 @@ func readFlags(args ...string) error {
 	// Enable SAN by default when CT logs mode is active
 	if options.CTLogs {
 		options.SAN = true
-	}
-
-	if options.HealthCheck {
-		gologger.Print().Msgf("%s\n", runner.DoHealthCheck(flagSet))
-		os.Exit(0)
-	}
-
-	if cfgFile != "" {
-		if err := flagSet.MergeConfigFile(cfgFile); err != nil {
-			return errkit.Wrapf(err, "could not read config file")
-		}
 	}
 
 	// Validated after the config file is merged so that -hash, -min-version,

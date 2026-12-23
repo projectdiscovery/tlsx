@@ -2,9 +2,13 @@ package main
 
 import (
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/projectdiscovery/goflags"
+	"github.com/projectdiscovery/tlsx/internal/runner"
+	"github.com/projectdiscovery/tlsx/pkg/tlsx/clients"
 	"github.com/stretchr/testify/require"
 )
 
@@ -129,4 +133,196 @@ func TestValidateHashFlag(t *testing.T) {
 			require.NoError(t, err, "%q", tc.hash)
 		}
 	}
+}
+
+// isolateReadFlags resets package-level flag state, redirects user config
+// directories to a temporary directory, and pins stdin to os.DevNull so
+// readFlags tests are independent of the host environment.
+func isolateReadFlags(t *testing.T) {
+	t.Helper()
+
+	configDir := t.TempDir()
+	t.Setenv("HOME", configDir)
+	t.Setenv("USERPROFILE", configDir)
+	t.Setenv("XDG_CONFIG_HOME", configDir)
+	t.Setenv("APPDATA", configDir)
+
+	prevDisableMigration := goflags.DisableAutoConfigMigration
+	goflags.DisableAutoConfigMigration = true
+
+	prevOptions := options
+	prevCfgFile := cfgFile
+	prevHealthCheck := runHealthCheck
+	options = &clients.Options{}
+	cfgFile = ""
+
+	prevStdin := os.Stdin
+	devNull, err := os.Open(os.DevNull)
+	require.NoError(t, err)
+	os.Stdin = devNull
+
+	t.Cleanup(func() {
+		os.Stdin = prevStdin
+		_ = devNull.Close()
+		options = prevOptions
+		cfgFile = prevCfgFile
+		runHealthCheck = prevHealthCheck
+		goflags.DisableAutoConfigMigration = prevDisableMigration
+	})
+}
+
+func writeConfigFile(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	return path
+}
+
+// TestReadFlagsConfigMergeOrder ensures -config values are merged before CT
+// logs validation/defaults and health-check handling run.
+func TestReadFlagsConfigMergeOrder(t *testing.T) {
+	t.Run("config host disables default ct-logs and passes runner.New", func(t *testing.T) {
+		isolateReadFlags(t)
+		cfg := writeConfigFile(t, "host:\n  - example.com\n")
+
+		require.NoError(t, readFlags("-config", cfg))
+		require.False(t, options.CTLogs)
+		require.False(t, options.SAN)
+		require.Equal(t, []string{"example.com"}, []string(options.Inputs))
+
+		options.DisableUpdateCheck = true
+		r, err := runner.New(options)
+		require.NoError(t, err)
+		require.NotNil(t, r)
+		require.NoError(t, r.Close())
+	})
+
+	t.Run("config host with probe passes runner.New", func(t *testing.T) {
+		isolateReadFlags(t)
+		cfg := writeConfigFile(t, "host:\n  - example.com\ntls-version: true\n")
+
+		require.NoError(t, readFlags("-config", cfg))
+		require.False(t, options.CTLogs)
+		require.False(t, options.SAN)
+		require.True(t, options.TLSVersion)
+		require.Equal(t, []string{"example.com"}, []string(options.Inputs))
+
+		options.DisableUpdateCheck = true
+		r, err := runner.New(options)
+		require.NoError(t, err)
+		require.NotNil(t, r)
+		require.NoError(t, r.Close())
+	})
+
+	t.Run("config host with quic and probe passes runner.New", func(t *testing.T) {
+		isolateReadFlags(t)
+		cfg := writeConfigFile(t, "host:\n  - example.com\nquic: true\ntls-version: true\n")
+
+		require.NoError(t, readFlags("-config", cfg))
+		require.False(t, options.CTLogs)
+		require.False(t, options.SAN)
+		require.True(t, options.QUIC)
+		require.True(t, options.TLSVersion)
+
+		options.DisableUpdateCheck = true
+		r, err := runner.New(options)
+		require.NoError(t, err)
+		require.NotNil(t, r)
+		require.Equal(t, "ctls", options.ScanMode)
+		require.NoError(t, r.Close())
+	})
+
+	t.Run("config list disables default ct-logs", func(t *testing.T) {
+		isolateReadFlags(t)
+		listPath := filepath.Join(t.TempDir(), "targets.txt")
+		require.NoError(t, os.WriteFile(listPath, []byte("example.com\n"), 0o600))
+		cfg := writeConfigFile(t, "list: '"+strings.ReplaceAll(listPath, "'", "''")+"'\n")
+
+		require.NoError(t, readFlags("-config", cfg))
+		require.False(t, options.CTLogs)
+		require.False(t, options.SAN)
+		require.Equal(t, listPath, options.InputList)
+	})
+
+	t.Run("cli host with config ct-logs returns mutual exclusion error", func(t *testing.T) {
+		isolateReadFlags(t)
+		cfg := writeConfigFile(t, "ct-logs: true\n")
+
+		err := readFlags("-u", "example.com", "-config", cfg)
+		require.ErrorContains(t, err, "CT logs mode (-ctl) and input mode (-u/-l/stdin) cannot be used together")
+	})
+
+	t.Run("config ct-logs without inputs enables ct-logs and san", func(t *testing.T) {
+		isolateReadFlags(t)
+		cfg := writeConfigFile(t, "ct-logs: true\n")
+
+		require.NoError(t, readFlags("-config", cfg))
+		require.True(t, options.CTLogs)
+		require.True(t, options.SAN)
+	})
+
+	t.Run("config without inputs or ct-logs defaults ct-logs and san", func(t *testing.T) {
+		isolateReadFlags(t)
+		cfg := writeConfigFile(t, "timeout: 10\n")
+
+		require.NoError(t, readFlags("-config", cfg))
+		require.Equal(t, 10, options.Timeout)
+		require.True(t, options.CTLogs)
+		require.True(t, options.SAN)
+	})
+
+	t.Run("config overrides default config ct-logs with host and ct-logs false", func(t *testing.T) {
+		isolateReadFlags(t)
+		defaultCfgPath, err := goflags.NewFlagSet().GetConfigFilePath()
+		require.NoError(t, err)
+		require.NoError(t, os.MkdirAll(filepath.Dir(defaultCfgPath), 0o700))
+		require.NoError(t, os.WriteFile(defaultCfgPath, []byte("ct-logs: true\n"), 0o600))
+
+		cfg := writeConfigFile(t, "host:\n  - example.com\nct-logs: false\n")
+
+		require.NoError(t, readFlags("-config", cfg))
+		require.False(t, options.CTLogs)
+		require.False(t, options.SAN)
+		require.Equal(t, []string{"example.com"}, []string(options.Inputs))
+	})
+
+	t.Run("config health-check triggers health check without mutating ct-logs", func(t *testing.T) {
+		isolateReadFlags(t)
+		called := false
+		runHealthCheck = func(*goflags.FlagSet) {
+			called = true
+		}
+		cfg := writeConfigFile(t, "hc: true\n")
+
+		require.NoError(t, readFlags("-config", cfg))
+		require.True(t, options.HealthCheck)
+		require.False(t, options.CTLogs)
+		require.False(t, options.SAN)
+		require.True(t, called)
+	})
+
+	t.Run("cli health-check runs even when config sets ct-logs alongside cli host", func(t *testing.T) {
+		isolateReadFlags(t)
+		called := false
+		runHealthCheck = func(*goflags.FlagSet) {
+			called = true
+		}
+		cfg := writeConfigFile(t, "ct-logs: true\n")
+
+		require.NoError(t, readFlags("-u", "example.com", "-config", cfg, "-hc"))
+		require.True(t, options.HealthCheck)
+		require.True(t, called)
+	})
+
+	t.Run("config hash remains validated after merge", func(t *testing.T) {
+		isolateReadFlags(t)
+		badHashCfg := writeConfigFile(t, "host:\n  - example.com\nhash: bogus\n")
+		require.ErrorContains(t, readFlags("-config", badHashCfg), "hash: unsupported algorithm")
+	})
+
+	t.Run("config tls-version remains validated after merge", func(t *testing.T) {
+		isolateReadFlags(t)
+		badVersionCfg := writeConfigFile(t, "host:\n  - example.com\nmin-version: tls13\nmax-version: tls12\n")
+		require.ErrorContains(t, readFlags("-config", badVersionCfg), "min-version")
+	})
 }
