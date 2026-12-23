@@ -314,6 +314,19 @@ func TestReadFlagsConfigMergeOrder(t *testing.T) {
 		require.True(t, called)
 	})
 
+	t.Run("cli health-check runs even with missing config file", func(t *testing.T) {
+		isolateReadFlags(t)
+		called := false
+		runHealthCheck = func(*goflags.FlagSet) {
+			called = true
+		}
+		missingCfg := filepath.Join(t.TempDir(), "missing.yaml")
+
+		require.NoError(t, readFlags("-hc", "-config", missingCfg))
+		require.True(t, options.HealthCheck)
+		require.True(t, called)
+	})
+
 	t.Run("config hash remains validated after merge", func(t *testing.T) {
 		isolateReadFlags(t)
 		badHashCfg := writeConfigFile(t, "host:\n  - example.com\nhash: bogus\n")

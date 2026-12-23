@@ -188,6 +188,11 @@ func readFlags(args ...string) error {
 		return err
 	}
 
+	if options.HealthCheck {
+		runHealthCheck(flagSet)
+		return nil
+	}
+
 	// Merge the config file before health check, input checks, and CT logs
 	// defaults so options set via -config take effect before those checks.
 	if cfgFile != "" {
