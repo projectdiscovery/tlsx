@@ -26,8 +26,22 @@ func HashWithDialer(dialer connpool.Dialer, host string, port int, duration int)
 // HashWithDialerContext is HashWithDialer bounded by ctx: once ctx is done no
 // new probe starts and a probe that is waiting on the server is interrupted.
 func HashWithDialerContext(ctx context.Context, dialer connpool.Dialer, host string, port int, duration int) (string, error) {
+	return HashWithDialerAndSNIContext(ctx, dialer, host, port, host, duration)
+}
+
+// HashWithDialerAndSNIContext is HashWithDialerContext with an explicit TLS
+// SNI value sent in each ClientHello probe while dialing host:port. When sni
+// is empty, host is used.
+func HashWithDialerAndSNIContext(ctx context.Context, dialer connpool.Dialer, host string, port int, sni string, duration int) (string, error) {
+	if host == "" {
+		return "", errors.New("jarm: empty host")
+	}
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	sni = strings.TrimRight(sni, ".")
+	if sni == "" {
+		sni = strings.TrimRight(host, ".")
 	}
 	results := []string{}
 	addr := net.JoinHostPort(host, fmt.Sprintf("%d", port))
@@ -51,7 +65,7 @@ func HashWithDialerContext(ctx context.Context, dialer connpool.Dialer, host str
 		}
 	}() //nolint
 
-	for _, probe := range gojarm.GetProbes(host, port) {
+	for _, probe := range gojarm.GetProbes(sni, port) {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}

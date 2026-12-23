@@ -16,6 +16,7 @@ import (
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/ztls"
 	"github.com/projectdiscovery/utils/errkit"
 	errorutil "github.com/projectdiscovery/utils/errors" //nolint
+	iputil "github.com/projectdiscovery/utils/ip"
 	sliceutil "github.com/projectdiscovery/utils/slice"
 )
 
@@ -235,8 +236,9 @@ func (s *Service) ConnectWithOptions(host, ip, port string, options clients.Conn
 	}
 
 	if s.options.Jarm {
-		port, _ := strconv.Atoi(port)
-		jarmhash, err := jarm.HashWithDialerContext(options.BaseContext(), s.options.Dialer(), host, port, s.options.Timeout)
+		portNum, _ := strconv.Atoi(port)
+		dialHost, sni := s.jarmTarget(host, ip, options, resp)
+		jarmhash, err := jarm.HashWithDialerAndSNIContext(options.BaseContext(), s.options.Dialer(), dialHost, portNum, sni, s.options.Timeout)
 		if ctxErr := options.BaseContext().Err(); ctxErr != nil {
 			return resp, ctxErr
 		}
@@ -275,6 +277,27 @@ func (s *Service) ConnectWithOptions(host, ip, port string, options clients.Conn
 		return resp, ctxErr
 	}
 	return resp, nil
+}
+
+// jarmTarget chooses the network host to dial and the TLS SNI value to send for
+// JARM probes, matching clients.GetConn (and openssl's IP dialing) for target
+// selection while falling back to ip when host is empty.
+func (s *Service) jarmTarget(host, ip string, options clients.ConnectOptions, resp *clients.Response) (dialHost, sni string) {
+	dialHost = host
+	if dialHost == "" || (iputil.IsIP(ip) && (s.options.ScanAllIPs || len(s.options.IPVersion) > 0 || (resp != nil && resp.TLSConnection == "openssl"))) {
+		dialHost = ip
+	}
+	switch {
+	case options.SNI != "":
+		sni = options.SNI
+	case resp != nil && resp.ServerName != "":
+		sni = resp.ServerName
+	case host != "":
+		sni = host
+	default:
+		sni = dialHost
+	}
+	return dialHost, sni
 }
 
 func (s *Service) enumTlsVersions(host, ip, port string, options clients.ConnectOptions) ([]string, error) {
