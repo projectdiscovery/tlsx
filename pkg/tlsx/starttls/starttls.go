@@ -229,7 +229,7 @@ func negotiateSMTP(conn net.Conn) error {
 	if err := c.expectCode("220"); err != nil {
 		return err
 	}
-	if err := c.send("EHLO " + ehloDomain(conn)); err != nil {
+	if err := c.send("EHLO " + ehloDomain); err != nil {
 		return err
 	}
 	if err := c.expectCode("250"); err != nil {
@@ -244,23 +244,11 @@ func negotiateSMTP(conn net.Conn) error {
 	return c.done()
 }
 
-// ehloDomain names the client by the address literal of its end of the
-// connection (RFC 5321 4.1.3). tlsx has no hostname to offer, and servers
-// that require a fully-qualified name or a literal refuse "localhost".
-func ehloDomain(conn net.Conn) string {
-	tcp, ok := conn.LocalAddr().(*net.TCPAddr)
-	if !ok {
-		return "localhost"
-	}
-	addr := tcp.AddrPort().Addr().Unmap().WithZone("")
-	switch {
-	case addr.Is4():
-		return "[" + addr.String() + "]"
-	case addr.Is6():
-		return "[IPv6:" + addr.String() + "]"
-	}
-	return "localhost"
-}
+// ehloDomain is a fixed address literal (RFC 5321 4.1.3). tlsx has no
+// hostname to offer, servers that require a fully-qualified name or a literal
+// refuse "localhost", and the real local address would tell every scanned
+// server where the scan runs from.
+const ehloDomain = "[127.0.0.1]"
 
 // IMAP status tokens are case-insensitive (RFC 3501 section 9); the tag is
 // echoed as sent.
