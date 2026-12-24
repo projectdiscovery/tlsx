@@ -267,14 +267,14 @@ func (c *Client) getOpenSSLopts(hostname, ip, port string, options clients.Conne
 			return nil, errorutils.NewWithErr(err).WithTag("openssl") //nolint
 		}
 		opensslOptions.Cipher = opensslCiphers
-		if opensslOptions.ServerName == "" {
-			// If there are multiple VHOST openssl returns errors unless hostname is specified (ex: projectdiscovery.io)
-			opensslOptions.ServerName = hostname
-		}
 	} else {
 		if !stringsutil.EqualFoldAny(options.VersionTLS, SupportedTLSVersions...) {
 			return nil, errorutils.NewWithTag(PkgTag, "cipher enum with version %v not implemented", options.VersionTLS) //nolint
 		}
+	}
+	if opensslOptions.ServerName == "" {
+		// If there are multiple VHOST openssl returns errors unless hostname is specified (ex: projectdiscovery.io)
+		opensslOptions.ServerName = hostname
 	}
 	return opensslOptions, nil
 }
