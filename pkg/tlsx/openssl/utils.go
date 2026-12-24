@@ -29,7 +29,9 @@ func toOpenSSLCiphers(cipher ...string) ([]string, error) {
 func getTLS13CipherSuites(cipherNames []string) []string {
 	suites := make([]string, 0, len(cipherNames))
 	for _, name := range cipherNames {
-		if strings.HasPrefix(strings.ToUpper(name), "TLS_") {
+		upper := strings.ToUpper(name)
+		// OpenSSL names TLS 1.3 suites TLS_*, LibreSSL names them AEAD-*.
+		if strings.HasPrefix(upper, "TLS_") || strings.HasPrefix(upper, "AEAD-") {
 			suites = append(suites, name)
 		}
 	}

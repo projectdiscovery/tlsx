@@ -98,11 +98,34 @@ func TestTLS13CipherSuiteArgs(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, legacyArgs, "-cipher")
 	require.NotContains(t, legacyArgs, "-ciphersuites")
+
+	oldLibreSSL := IsLibreSSL
+	t.Cleanup(func() { IsLibreSSL = oldLibreSSL })
+	IsLibreSSL = true
+	libresslArgs, err := (&Options{
+		Address:      "example.test:443",
+		Protocol:     TLSv1_3,
+		CipherSuites: []string{"AEAD-AES128-GCM-SHA256", "AEAD-AES256-GCM-SHA384"},
+	}).Args()
+	require.NoError(t, err)
+	require.Contains(t, libresslArgs, "-cipher")
+	require.Contains(t, libresslArgs, "AEAD-AES128-GCM-SHA256:AEAD-AES256-GCM-SHA384")
+	require.NotContains(t, libresslArgs, "-ciphersuites")
 }
 
 func TestGetTLS13CipherSuites(t *testing.T) {
-	input := []string{"ECDHE-RSA-AES128-GCM-SHA256", "TLS_AES_128_GCM_SHA256", "TLS_CHACHA20_POLY1305_SHA256"}
-	require.Equal(t, []string{"TLS_AES_128_GCM_SHA256", "TLS_CHACHA20_POLY1305_SHA256"}, getTLS13CipherSuites(input))
+	input := []string{
+		"ECDHE-RSA-AES128-GCM-SHA256",
+		"TLS_AES_128_GCM_SHA256",
+		"TLS_CHACHA20_POLY1305_SHA256",
+		"AEAD-AES256-GCM-SHA384",
+		"ECDHE-ECDSA-CHACHA20-POLY1305",
+	}
+	require.Equal(t, []string{
+		"TLS_AES_128_GCM_SHA256",
+		"TLS_CHACHA20_POLY1305_SHA256",
+		"AEAD-AES256-GCM-SHA384",
+	}, getTLS13CipherSuites(input))
 }
 
 func TestReadModernOpenSSLSessionData(t *testing.T) {

@@ -92,7 +92,13 @@ func (o *Options) Args() ([]string, error) {
 		args = append(args, "-cipher", strings.Join(o.Cipher, ","))
 	}
 	if len(o.CipherSuites) != 0 {
-		args = append(args, "-ciphersuites", strings.Join(o.CipherSuites, ":"))
+		// LibreSSL has no -ciphersuites option and selects TLS 1.3 suites
+		// through -cipher.
+		if IsLibreSSL {
+			args = append(args, "-cipher", strings.Join(o.CipherSuites, ":"))
+		} else {
+			args = append(args, "-ciphersuites", strings.Join(o.CipherSuites, ":"))
+		}
 	}
 	if o.ServerName != "" {
 		args = append(args, "-servername", o.ServerName)
