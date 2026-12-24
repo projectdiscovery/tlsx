@@ -191,6 +191,10 @@ func (s *Service) ConnectWithOptions(host, ip, port string, options clients.Conn
 	if (host == "" && ip == "") || port == "" {
 		return nil, errorutil.NewWithTag("tlsx", "tlsx requires valid address got port=%v,hostname=%v,ip=%v", port, host, ip) //nolint
 	}
+	if s.options.QUIC && len(options.Ciphers) > 0 {
+		// quic is tls 1.3 only, where crypto/tls ignores the configured suites
+		return nil, errkit.Newf("%v is not supported with quic", "cipher-input")
+	}
 
 	if s.scanMode != "auto" {
 		// auto mode uses different modes as fallback
