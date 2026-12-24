@@ -75,7 +75,7 @@ func isNamedSignatureAlgorithm(name string) bool {
 }
 
 // isMLDSA accepts both spellings in use: crypto/x509 writes ML-DSA-65 and
-// zcrypto, which names the public key in ztls scans, writes MLDSA65.
+// zcrypto, the fallback for the signature name in ztls scans, writes MLDSA65.
 func isMLDSA(name string) bool {
 	return strings.HasPrefix(name, mlDSA) || strings.HasPrefix(name, "MLDSA")
 }
