@@ -71,6 +71,8 @@ INPUT:
 
 SCAN-MODE:
    -sm, -scan-mode string     tls connection mode to use (ctls, ztls, openssl, auto) (default "auto")
+   -starttls string           plaintext protocol to upgrade with starttls before the tls handshake (smtp, imap, pop3, ftp, ldap, postgres)
+   -quic                      scan tls over quic (udp) instead of tcp, as used by http/3 (ctls scan mode)
    -ps, -pre-handshake        enable pre-handshake tls connection (early termination) using ztls
    -sa, -scan-all-ips         scan all ips for a host (default false)
    -iv, -ip-version string[]  ip version to use (4, 6) (default 4)
@@ -123,7 +125,7 @@ CONFIGURATIONS:
 
 OPTIMIZATIONS:
    -c, -concurrency int  number of concurrent threads to process (default 300)
-   -cec, -cipher-concurrency int  cipher enum concurrency for each target (default 10)
+   -cec, -cipher-concurrency int  cipher enum concurrency for each target (0 = 10, or 3 with -starttls)
    -timeout int          tls connection timeout in seconds (default 5)
    -retry int            number of retries to perform for failures (default 3)
    -delay string         duration to wait between each connection per thread (eg: 200ms, 1s)
@@ -506,6 +508,29 @@ $ echo tls-v1-0.badssl.com | tlsx -port 1010 -sm ztls
 
 tls-v1-0.badssl.com:1010
 ```
+
+### STARTTLS
+
+Services that start in plaintext and upgrade to TLS in-band can be probed with the `-starttls` flag. Supported protocols are `smtp`, `imap`, `pop3`, `ftp`, `ldap` and `postgres`. The flag does not change the port, so pass the one the service listens on:
+
+```console
+$ echo mail.example.com | tlsx -p 25,587 -starttls smtp -san -cn -silent
+
+$ tlsx -u db.example.com -p 5432 -starttls postgres -json
+```
+
+The upgrade applies to every scan mode and to JARM, version, cipher and group enumeration. In `openssl` mode the protocol must also be supported by the installed binary. Cipher enumeration defaults to 3 concurrent connections with `-starttls`, since mail servers often throttle clients that open many connections; use `-cipher-concurrency` to change it.
+
+### QUIC
+
+HTTP/3 endpoints run the TLS 1.3 handshake inside QUIC, on UDP, and can present a different certificate, ALPN or key exchange than the same host does over TCP. The `-quic` flag scans that endpoint and adds the negotiated QUIC version to the JSON output as `quic_version`:
+
+```console
+$ tlsx -u cloudflare.com -quic -json -silent | jq -c '{host, tls_version, alpn, quic_version}'
+{"host":"cloudflare.com","tls_version":"tls13","alpn":"h3","quic_version":"v1"}
+```
+
+`h3` is offered unless `-alpn` names other protocols. `-quic` uses the `ctls` scan mode and cannot be combined with `-starttls`, `-proxy`, `-jarm`, the version, cipher and group enumeration, the ztls-only options (`-ps`, `-ja3`, `-ja3s`, `-ch`, `-sh`), `-cipher-input` or a `-max-version` below `tls13`.
 
 ### OpenSSL
 

@@ -11,6 +11,7 @@ import (
 	"github.com/projectdiscovery/tlsx/internal/runner"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/clients"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/openssl"
+	"github.com/projectdiscovery/tlsx/pkg/tlsx/starttls"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/tls"
 	"github.com/projectdiscovery/utils/errkit"
 	errorutils "github.com/projectdiscovery/utils/errors" //nolint
@@ -18,8 +19,12 @@ import (
 )
 
 var (
-	cfgFile string
-	options = &clients.Options{}
+	cfgFile        string
+	options        = &clients.Options{}
+	runHealthCheck = func(flagSet *goflags.FlagSet) {
+		gologger.Print().Msgf("%s\n", runner.DoHealthCheck(flagSet))
+		os.Exit(0)
+	}
 )
 
 func main() {
@@ -66,6 +71,8 @@ func readFlags(args ...string) error {
 
 	flagSet.CreateGroup("scan-mode", "Scan-Mode",
 		flagSet.StringVarP(&options.ScanMode, "scan-mode", "sm", "auto", "tls connection mode to use ("+strings.Join(availableScanModes, ", ")+")"),
+		flagSet.StringVar(&options.StartTLS, "starttls", "", "plaintext protocol to upgrade with starttls before the tls handshake ("+starttls.Names()+")"),
+		flagSet.BoolVar(&options.QUIC, "quic", false, "scan tls over quic (udp) instead of tcp, as used by http/3 (ctls scan mode)"),
 		flagSet.BoolVarP(&options.CertsOnly, "pre-handshake", "ps", false, "enable pre-handshake tls connection (early termination) using ztls"),
 		flagSet.BoolVarP(&options.ScanAllIPs, "scan-all-ips", "sa", false, "scan all ips for a host (default false)"),
 		flagSet.StringSliceVarP(&options.IPVersion, "ip-version", "iv", nil, "ip version to use (4, 6) (default 4)", goflags.NormalizedStringSliceOptions),
@@ -135,7 +142,7 @@ func readFlags(args ...string) error {
 
 	flagSet.CreateGroup("optimizations", "Optimizations",
 		flagSet.IntVarP(&options.Concurrency, "concurrency", "c", 300, "number of concurrent threads to process"),
-		flagSet.IntVarP(&options.CipherConcurrency, "cipher-concurrency", "cec", 10, "cipher enum concurrency for each target"),
+		flagSet.IntVarP(&options.CipherConcurrency, "cipher-concurrency", "cec", 0, "cipher enum concurrency for each target (0 = 10, or 3 with -starttls)"),
 		flagSet.IntVar(&options.Timeout, "timeout", 5, "tls connection timeout in seconds"),
 		flagSet.IntVar(&options.Retries, "retry", 3, "number of retries to perform for failures"),
 		flagSet.StringVar(&options.Delay, "delay", "", "duration to wait between each connection per thread (eg: 200ms, 1s)"),
@@ -177,6 +184,28 @@ func readFlags(args ...string) error {
 	if err := validateTLSGroupsFlag(flagSet, options.TLSGroups); err != nil {
 		return err
 	}
+	if err := validateResolversFlag(flagSet, options.Resolvers); err != nil {
+		return err
+	}
+
+	if options.HealthCheck {
+		runHealthCheck(flagSet)
+		return nil
+	}
+
+	// Merge the config file before health check, input checks, and CT logs
+	// defaults so options set via -config take effect before those checks.
+	if cfgFile != "" {
+		if err := flagSet.MergeConfigFile(cfgFile); err != nil {
+			return errkit.Wrapf(err, "could not read config file")
+		}
+	}
+
+	if options.HealthCheck {
+		runHealthCheck(flagSet)
+		return nil
+	}
+
 	hasStdin := fileutil.HasStdin()
 
 	// Validation: CT logs mode and input mode cannot be used together
@@ -192,17 +221,6 @@ func readFlags(args ...string) error {
 	// Enable SAN by default when CT logs mode is active
 	if options.CTLogs {
 		options.SAN = true
-	}
-
-	if options.HealthCheck {
-		gologger.Print().Msgf("%s\n", runner.DoHealthCheck(flagSet))
-		os.Exit(0)
-	}
-
-	if cfgFile != "" {
-		if err := flagSet.MergeConfigFile(cfgFile); err != nil {
-			return errkit.Wrapf(err, "could not read config file")
-		}
 	}
 
 	// Validated after the config file is merged so that -hash, -min-version,
@@ -273,6 +291,25 @@ func validateHashFlag(hashOption string) error {
 		if !slices.Contains(supportedHashAlgorithms, algorithm) {
 			return errkit.Newf("hash: unsupported algorithm %q (supported: %s)", algorithm, strings.Join(supportedHashAlgorithms, ","))
 		}
+	}
+	return nil
+}
+
+// validateResolversFlag rejects an explicitly supplied -r value that parses to
+// no resolvers (e.g. an empty file or a value made of commas), which would
+// otherwise silently fall back to the default resolvers.
+func validateResolversFlag(flagSet *goflags.FlagSet, resolvers []string) error {
+	if len(resolvers) > 0 {
+		return nil
+	}
+	var supplied bool
+	flagSet.CommandLine.Visit(func(f *flag.Flag) {
+		if f.Name == "resolvers" || f.Name == "r" {
+			supplied = true
+		}
+	})
+	if supplied {
+		return errkit.New("resolvers requires at least one resolver")
 	}
 	return nil
 }

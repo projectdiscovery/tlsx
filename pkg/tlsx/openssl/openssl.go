@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"net"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/projectdiscovery/fastdialer/fastdialer"
@@ -20,9 +21,10 @@ import (
 
 // Client is a TLS grabbing client using crypto/tls
 type Client struct {
-	dialer  *fastdialer.Dialer
-	options *clients.Options
-	rootCAs *x509.CertPool
+	dialerMu sync.Mutex
+	dialer   *fastdialer.Dialer
+	options  *clients.Options
+	rootCAs  *x509.CertPool
 }
 
 // New creates a new grabbing client using crypto/tls
@@ -51,6 +53,19 @@ func New(options *clients.Options) (*Client, error) {
 	return c, nil
 }
 
+func (c *Client) getDialer() (*fastdialer.Dialer, error) {
+	c.dialerMu.Lock()
+	defer c.dialerMu.Unlock()
+	if c.dialer == nil {
+		dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+		if err != nil {
+			return nil, err
+		}
+		c.dialer = dialer
+	}
+	return c.dialer, nil
+}
+
 // Connect connects to a host and grabs the response data
 func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.ConnectOptions) (*clients.Response, error) {
 	opensslOpts, errx := c.getOpenSSLopts(hostname, ip, port, options)
@@ -66,20 +81,17 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 	if timeout < 3 {
 		timeout = 3
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Second)
+	ctx, cancel := context.WithTimeout(options.BaseContext(), time.Duration(timeout)*time.Second)
 	defer cancel()
 
 	// validate dialer before using
-	if c.dialer == nil {
-		var err error
-		c.dialer, err = fastdialer.NewDialer(fastdialer.DefaultOptions)
-		if err != nil {
-			return nil, errorutils.NewWithErr(err).WithTag(PkgTag, "fastdialer").Msgf("failed to create new fastdialer") //nolint
-		}
+	dialer, err := c.getDialer()
+	if err != nil {
+		return nil, errorutils.NewWithErr(err).WithTag(PkgTag, "fastdialer").Msgf("failed to create new fastdialer") //nolint
 	}
 	// There is no guarantee that dialed ip is same as ip used by openssl
 	// this is only used to avoid inconsistencies
-	rawConn, err := c.dialer.Dial(ctx, "tcp", opensslOpts.Address)
+	rawConn, err := dialer.Dial(ctx, "tcp", opensslOpts.Address)
 	if err != nil || rawConn == nil {
 		return nil, errorutils.NewWithErr(err).WithTag(PkgTag, "fastdialer").Msgf("could not dial address:%v", opensslOpts.Address) //nolint
 	}
@@ -101,6 +113,9 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 	)
 	resp, errx := getResponse(ctx, opensslOpts, allowInvalidChainCerts)
 	if errx != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, errorutils.NewWithTag(PkgTag, "timeout while waiting for openssl response").Wrap(ctxErr) //nolint
+		}
 		return nil, errx.Msgf("failed to response from openssl").WithTag(PkgTag) //nolint
 	}
 	if c.options.VerifyServerCertificate {
@@ -187,6 +202,9 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 	}
 
 	for _, v := range toEnumerate {
+		if options.BaseContext().Err() != nil {
+			break
+		}
 		func() {
 			if opensslOpts.Protocol == TLSv1_3 {
 				opensslOpts.CipherSuites = []string{v}
@@ -195,7 +213,7 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 			}
 			stats.IncrementOpensslTLSConnections()
 
-			ctx, cancel := context.WithTimeout(context.TODO(), time.Duration(timeout)*time.Second)
+			ctx, cancel := context.WithTimeout(options.BaseContext(), time.Duration(timeout)*time.Second)
 			defer cancel()
 
 			if resp, errx := getResponse(ctx, opensslOpts, false); errx == nil && isNegotiatedCipher(resp.Session.Cipher) {
@@ -203,7 +221,7 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 			}
 		}()
 	}
-	return enumeratedCiphers, nil
+	return enumeratedCiphers, options.BaseContext().Err()
 }
 
 // isNegotiatedCipher reports whether s_client completed a handshake with cipher.
@@ -246,16 +264,17 @@ func (c *Client) getOpenSSLopts(hostname, ip, port string, options clients.Conne
 		Trace:      protocol == TLSv1_3 && traceSupported,
 		Protocol:   protocol,
 		CAFile:     c.options.CACertificate,
+		StartTLS:   c.options.StartTLS,
 	}
-	if (ip != "" && iputil.IsIP(ip)) || c.options.ScanAllIPs || len(c.options.IPVersion) > 0 {
-		opensslOptions.Address = net.JoinHostPort(ip, port)
-	} else {
-		opensslOptions.Address = net.JoinHostPort(hostname, port)
+	target := hostname
+	if ip != "" && iputil.IsIP(ip) {
+		target = ip
 	}
 	// validation
-	if (hostname == "" && ip == "") || port == "" {
+	if target == "" || port == "" {
 		return nil, errorutils.NewWithTag("openssl", "client requires valid address got port=%v,hostname=%v,ip=%v", port, hostname, ip) //nolint
 	}
+	opensslOptions.Address = net.JoinHostPort(target, port)
 
 	// In enum mode return if given options are not supported
 	if options.EnumMode == clients.Version && (options.VersionTLS == "" || !stringsutil.EqualFoldAny(options.VersionTLS, SupportedTLSVersions...)) {
@@ -282,14 +301,14 @@ func (c *Client) getOpenSSLopts(hostname, ip, port string, options clients.Conne
 		} else {
 			opensslOptions.Cipher = opensslCiphers
 		}
-		if opensslOptions.ServerName == "" {
-			// If there are multiple VHOST openssl returns errors unless hostname is specified (ex: projectdiscovery.io)
-			opensslOptions.ServerName = hostname
-		}
 	} else {
 		if !stringsutil.EqualFoldAny(options.VersionTLS, SupportedTLSVersions...) {
 			return nil, errorutils.NewWithTag(PkgTag, "cipher enum with version %v not implemented", options.VersionTLS) //nolint
 		}
+	}
+	if opensslOptions.ServerName == "" {
+		// If there are multiple VHOST openssl returns errors unless hostname is specified (ex: projectdiscovery.io)
+		opensslOptions.ServerName = hostname
 	}
 	return opensslOptions, nil
 }

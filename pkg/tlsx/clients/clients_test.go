@@ -40,11 +40,18 @@ func TestIsMisMatchedCert(t *testing.T) {
 		{args{host: "foobaz.example.net", names: []string{"*baz.example.net"}}, false},
 		{args{host: "buzz.example.net", names: []string{"b*z.example.net"}}, false},
 
-		// fully qualified names with a trailing dot
+		// A host written as a fully qualified name, with a trailing dot, is
+		// the same host. Only the host is normalized: a certificate name is
+		// taken as written, so a name with a trailing dot is another name, and
+		// an empty or root host must not match an empty name.
 		{args{host: "target.com.", names: []string{"target.com"}}, false},
 		{args{host: "foo.target.com.", names: []string{"*.target.com"}}, false},
-		{args{host: "target.com", names: []string{"target.com."}}, true},
 		{args{host: "other.com.", names: []string{"target.com"}}, true},
+		{args{host: "target.com", names: []string{"target.com."}}, true},
+		{args{host: "foo.target.com", names: []string{"*.target.com."}}, true},
+		{args{host: ".", names: []string{""}}, true},
+		{args{host: "", names: []string{""}}, true},
+		{args{host: ".", names: []string{"."}}, true},
 
 		// multilevel domains
 		{args{host: "xyz.subdomain.target.com", names: []string{"*.target.com"}}, true},
