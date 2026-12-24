@@ -448,7 +448,8 @@ func (c *Client) getConfig(hostname, ip, port string, options clients.ConnectOpt
 		config.MaxVersion = version
 	}
 
-	if c.options.QUIC && len(options.Ciphers) > 0 {
+	if c.options.QUIC && (len(options.Ciphers) > 0 || len(c.options.Ciphers) > 0) {
+		// quic is tls 1.3 only, where crypto/tls ignores the configured suites
 		return nil, errorutil.NewWithTag("ctls", "cipher-input is not supported with quic") //nolint
 	}
 	if len(options.Ciphers) > 0 && options.EnumMode != clients.Cipher {

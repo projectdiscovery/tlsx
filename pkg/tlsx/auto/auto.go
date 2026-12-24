@@ -47,6 +47,11 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 		// logic to avoid infinite loop
 		return nil, errkit.New("no tls client available available for auto mode")
 	}
+	if c.options.QUIC && (len(options.Ciphers) > 0 || len(c.options.Ciphers) > 0) {
+		// ztls and openssl only speak tcp, so rejecting cipher-input must not
+		// fall back to them
+		return nil, errkit.Newf("%v is not supported with quic", "cipher-input")
+	}
 	var errStack error
 	// stopped returns the error to give up with once the caller cancelled
 	// the connection, so no further engine or retry is tried.
