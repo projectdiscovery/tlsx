@@ -764,9 +764,9 @@ func TestOpenSSLSetupConfigInUserCache(t *testing.T) { //nolint:paralleltest // 
 	}
 }
 
-// TestOpenSSLSetupNoUserCacheDir checks that setup runs without the config,
-// rather than falling back to the shared temp directory, when the user cache
-// directory is unknown.
+// TestOpenSSLSetupNoUserCacheDir checks that setup falls back to a new file
+// with a random name in the temp directory, never the shared fixed
+// openssl.cnf, when the user cache directory is unknown or not writable.
 func TestOpenSSLSetupNoUserCacheDir(t *testing.T) { //nolint:paralleltest // sets env vars and package globals
 	if !IsAvailable() || IsLibreSSL {
 		t.Skip("requires an OpenSSL (not LibreSSL) binary in PATH")
@@ -776,19 +776,38 @@ func TestOpenSSLSetupNoUserCacheDir(t *testing.T) { //nolint:paralleltest // set
 
 	t.Cleanup(func() { OPENSSL_CONF, IsLibreSSL, PkgTag = oldConf, oldLibre, oldTag })
 
-	tmp := t.TempDir()
-	for _, env := range []string{"TMPDIR", "TMP", "TEMP"} {
-		t.Setenv(env, tmp)
+	// A regular file where the cache dir should be makes it unwritable.
+	notDir := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(notDir, nil, 0o600))
+
+	for name, cache := range map[string]string{"unset": "", "unwritable": notDir} {
+		t.Run(name, func(t *testing.T) {
+			tmp := t.TempDir()
+			for _, env := range []string{"TMPDIR", "TMP", "TEMP"} {
+				t.Setenv(env, tmp)
+			}
+
+			// Another user's fixed config must not be used.
+			require.NoError(t, os.Mkdir(filepath.Join(tmp, "openssl.cnf"), 0o700))
+
+			for _, env := range []string{"XDG_CACHE_HOME", "HOME", "LocalAppData"} {
+				t.Setenv(env, cache)
+			}
+
+			require.Nil(t, openSSLSetup())
+			require.NotEmpty(t, OPENSSL_CONF)
+			require.Equal(t, tmp, filepath.Dir(OPENSSL_CONF))
+			require.NotEqual(t, "openssl.cnf", filepath.Base(OPENSSL_CONF))
+
+			content, err := os.ReadFile(OPENSSL_CONF)
+			require.NoError(t, err)
+			require.Equal(t, openSSLConfig, string(content))
+
+			if runtime.GOOS != "windows" {
+				info, err := os.Stat(OPENSSL_CONF)
+				require.NoError(t, err)
+				require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+			}
+		})
 	}
-
-	for _, env := range []string{"XDG_CACHE_HOME", "HOME", "LocalAppData"} {
-		t.Setenv(env, "")
-	}
-
-	require.Nil(t, openSSLSetup())
-	require.Empty(t, OPENSSL_CONF)
-
-	entries, err := os.ReadDir(tmp)
-	require.NoError(t, err)
-	require.Empty(t, entries)
 }

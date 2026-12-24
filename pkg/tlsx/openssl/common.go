@@ -67,10 +67,48 @@ const (
 )
 
 // writeOpenSSLConfig writes openSSLConfig to <user cache dir>/tlsx/openssl.cnf
-// and returns its path, or an empty path on error. It avoids os.TempDir, which
-// is shared by all users on most Linux systems: the first user to write a fixed
-// file name there owns it, and other users can neither write nor trust it.
+// and returns its path. When the user cache dir is unknown or not writable
+// (HOME unset, read-only root filesystem), it falls back to a new file with a
+// random name in os.TempDir, owned by the current user. It never uses a fixed
+// file name in os.TempDir, which is shared by all users on most Linux systems:
+// the first user to write it owns it, and other users can neither write nor
+// trust it.
 func writeOpenSSLConfig() (string, error) {
+	path, err := writeCachedOpenSSLConfig()
+	if err == nil {
+		return path, nil
+	}
+
+	path, tmpErr := writeTempOpenSSLConfig()
+	if tmpErr != nil {
+		return "", fmt.Errorf("%w; %w", err, tmpErr)
+	}
+
+	return path, nil
+}
+
+// writeTempOpenSSLConfig writes openSSLConfig to a new file in os.TempDir.
+func writeTempOpenSSLConfig() (string, error) {
+	f, err := os.CreateTemp("", "tlsx-openssl-*.cnf")
+	if err != nil {
+		return "", fmt.Errorf("could not create temp config file: %w", err)
+	}
+
+	_, err = f.WriteString(openSSLConfig)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+
+	if err != nil {
+		_ = os.Remove(f.Name())
+		return "", fmt.Errorf("could not write temp config file: %w", err)
+	}
+
+	return f.Name(), nil
+}
+
+// writeCachedOpenSSLConfig writes openSSLConfig to <user cache dir>/tlsx/openssl.cnf.
+func writeCachedOpenSSLConfig() (string, error) {
 	cacheDir, err := os.UserCacheDir()
 	if err != nil {
 		return "", fmt.Errorf("could not locate user cache dir: %w", err)
