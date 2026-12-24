@@ -198,13 +198,19 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 			ctx, cancel := context.WithTimeout(context.TODO(), time.Duration(timeout)*time.Second)
 			defer cancel()
 
-			if resp, errx := getResponse(ctx, opensslOpts, false); errx == nil && resp.Session.Cipher != "0000" {
-				// 0000 indicates handshake failure
+			if resp, errx := getResponse(ctx, opensslOpts, false); errx == nil && isNegotiatedCipher(resp.Session.Cipher) {
 				enumeratedCiphers = append(enumeratedCiphers, resp.Session.Cipher)
 			}
 		}()
 	}
 	return enumeratedCiphers, nil
+}
+
+// isNegotiatedCipher reports whether s_client completed a handshake with cipher.
+// "0000" (SSL-Session block) and "(NONE)" (TLS 1.3 "New," summary, which has
+// no SSL-Session block) mean the handshake failed.
+func isNegotiatedCipher(cipher string) bool {
+	return cipher != "" && cipher != "0000" && cipher != "(NONE)"
 }
 
 // SupportedTLSVersions is meaningless here but necessary due to the interface system implemented

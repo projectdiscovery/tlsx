@@ -132,6 +132,30 @@ func TestReadModernOpenSSLSessionData(t *testing.T) {
 	}
 }
 
+func TestRejectedCipherIsNotNegotiated(t *testing.T) {
+	tests := []struct {
+		name string
+		data string
+	}{
+		{
+			name: "TLS 1.3 summary without SSL-Session block",
+			data: "CONNECTED(00000003)\n---\nno peer certificate available\n---\nNew, (NONE), Cipher is (NONE)\nThis TLS version forbids renegotiation.\n",
+		},
+		{
+			name: "legacy SSL-Session block",
+			data: "CONNECTED(00000003)\nNew, (NONE), Cipher is (NONE)\nSSL-Session:\n    Protocol  : TLSv1.2\n    Cipher    : 0000\n    Timeout   : 7200 (sec)\n",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			session, err := readSessionData(test.data)
+			require.NoError(t, err)
+			require.False(t, isNegotiatedCipher(session.Cipher), "cipher %q", session.Cipher)
+		})
+	}
+	require.True(t, isNegotiatedCipher("TLS_AES_128_GCM_SHA256"))
+}
+
 func TestCertificatesWithoutLeaf(t *testing.T) {
 	leaf := &x509.Certificate{Raw: []byte("leaf")}
 	intermediate := &x509.Certificate{Raw: []byte("intermediate")}
@@ -438,7 +462,7 @@ func TestGetOpenSSLOptsCiphers(t *testing.T) {
 			Ciphers:    []string{legacyCipher},
 		})
 		require.NotNil(t, err)
-		require.Contains(t, err.Error(), "no TLS 1.3 cipher suites")
+		require.ErrorContains(t, err, "no TLS 1.3 cipher suites")
 	})
 
 	t.Run("TLS 1.3 leaves defaults unconstrained without configured ciphers", func(t *testing.T) {
@@ -728,7 +752,7 @@ func withNegativeSerialNumber(t *testing.T, certificateDER []byte) []byte {
 	serial := firstField
 	if firstField.Class == asn1.ClassContextSpecific && firstField.Tag == 0 {
 		serialOffsetInTBS = len(firstField.FullBytes)
-		remaining, err = asn1.Unmarshal(remaining, &serial)
+		_, err = asn1.Unmarshal(remaining, &serial)
 		require.NoError(t, err)
 	}
 	require.Equal(t, asn1.TagInteger, serial.Tag)

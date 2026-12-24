@@ -162,8 +162,8 @@ ServerHello
 
 func TestRecordingConnPreservesRead(t *testing.T) {
 	server, client := net.Pipe()
-	defer server.Close()
-	defer client.Close()
+	defer func() { _ = server.Close() }()
+	defer func() { _ = client.Close() }()
 
 	input := bytes.Repeat([]byte{0x7B}, maxCapturedHandshakeBytes+100)
 	writeDone := make(chan error, 1)
@@ -191,8 +191,8 @@ func TestRecordingConnPreservesRead(t *testing.T) {
 
 func TestFromTLS13RecordsAfterGoHandshake(t *testing.T) {
 	clientRaw, serverRaw := net.Pipe()
-	defer clientRaw.Close()
-	defer serverRaw.Close()
+	defer func() { _ = clientRaw.Close() }()
+	defer func() { _ = serverRaw.Close() }()
 
 	certificate := makeTestCertificate(t)
 	server := tls.Server(serverRaw, &tls.Config{
