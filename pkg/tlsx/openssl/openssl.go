@@ -242,15 +242,15 @@ func (c *Client) getOpenSSLopts(hostname, ip, port string, options clients.Conne
 		CAFile:     c.options.CACertificate,
 		StartTLS:   c.options.StartTLS,
 	}
-	if (ip != "" && iputil.IsIP(ip)) || c.options.ScanAllIPs || len(c.options.IPVersion) > 0 {
-		opensslOptions.Address = net.JoinHostPort(ip, port)
-	} else {
-		opensslOptions.Address = net.JoinHostPort(hostname, port)
+	target := hostname
+	if ip != "" && iputil.IsIP(ip) {
+		target = ip
 	}
 	// validation
-	if (hostname == "" && ip == "") || port == "" {
+	if target == "" || port == "" {
 		return nil, errorutils.NewWithTag("openssl", "client requires valid address got port=%v,hostname=%v,ip=%v", port, hostname, ip) //nolint
 	}
+	opensslOptions.Address = net.JoinHostPort(target, port)
 
 	// In enum mode return if given options are not supported
 	if options.EnumMode == clients.Version && (options.VersionTLS == "" || !stringsutil.EqualFoldAny(options.VersionTLS, SupportedTLSVersions...)) {
