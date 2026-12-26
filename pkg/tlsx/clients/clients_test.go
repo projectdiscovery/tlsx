@@ -64,8 +64,12 @@ func TestIsMisMatchedCert(t *testing.T) {
 		{args{host: "fe80::1%eth0", names: []string{"fe80::1"}}, false},
 		{args{host: "[fe80::1%eth0]", names: []string{"fe80::1"}}, false},
 		{args{host: "[2001:db8::1]", names: []string{"2001:db8::2"}}, true},
+		{args{host: "192.168.1.1", names: []string{"*.168.1.1"}}, true},
 
 		// negative scenarios
+		{args{host: "evil.example.com", names: []string{"**foo.example.com"}}, true},
+		{args{host: "ab.example.com", names: []string{"a*b*c.example.com"}}, true},
+		{args{host: "abc.example.com", names: []string{"*a*c.example.com"}}, true},
 		{args{host: "bar.foo.example.net", names: []string{"*.example.net"}}, true},
 		{args{host: "target.com", names: []string{"other-target.com"}}, true},
 		{args{host: "target.com", names: []string{"*-target.com"}}, true},
@@ -117,6 +121,9 @@ func Test_matchWildCardToken(t *testing.T) {
 		{"b*Z", "BUZZ", true},
 		{"ab*ba", "aba", false},
 		{"ab*ba", "abba", true},
+		{"**foo", "anything", false},
+		{"a*b*c", "abc", false},
+		{"*a*", "bac", false},
 	}
 	for _, test := range tests {
 		testName := fmt.Sprintf("'%s' -> '%s'", test.nameToken, test.hostToken)
