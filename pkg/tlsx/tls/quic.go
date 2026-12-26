@@ -66,7 +66,7 @@ func (c *connectedPacketConn) SetWriteBuffer(bytes int) error {
 
 // connectQUIC runs the tls 1.3 handshake inside a QUIC connection (RFC 9001)
 // instead of over tcp, and reports it like any other ctls connection.
-func (c *Client) connectQUIC(ctx context.Context, hostname, ip, port string, config *tls.Config) (*clients.Response, error) {
+func (c *Client) connectQUIC(ctx context.Context, hostname, ip, port string, config *tls.Config, sni string) (*clients.Response, error) {
 	addresses, dialHost, err := c.resolveQUICAddresses(hostname, ip, port)
 	if err != nil {
 		return nil, errkit.Wrap(err, "ctls: failed to setup connection")
@@ -97,7 +97,7 @@ func (c *Client) connectQUIC(ctx context.Context, hostname, ip, port string, con
 				}
 				// built for the winner only: with revocation checks enabled it
 				// fetches a CRL or OCSP response
-				response, err := c.newResponse(hostname, result.ip, port, config.ServerName, result.state.TLS)
+				response, err := c.newResponse(hostname, result.ip, port, config.ServerName, sni, result.state.TLS)
 				if err != nil {
 					return nil, err
 				}
