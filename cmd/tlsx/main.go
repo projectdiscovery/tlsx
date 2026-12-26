@@ -44,11 +44,14 @@ func process() error {
 	if runner == nil {
 		return nil
 	}
-	if err := runner.Execute(); err != nil {
-		return errkit.Wrapf(err, "could not execute runner")
+	// Close the runner whatever the scan did, so a failure still flushes and
+	// releases what the run opened.
+	executeErr := runner.Execute()
+	if closeErr := runner.Close(); closeErr != nil && executeErr == nil {
+		return errkit.Wrapf(closeErr, "could not close runner")
 	}
-	if err := runner.Close(); err != nil {
-		return errkit.Wrapf(err, "could not close runner")
+	if executeErr != nil {
+		return errkit.Wrapf(executeErr, "could not execute runner")
 	}
 	return nil
 }

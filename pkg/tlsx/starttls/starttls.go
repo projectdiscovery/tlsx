@@ -159,13 +159,14 @@ func (c *lineConn) readLine() (string, error) {
 }
 
 // readReply reads one smtp or ftp reply and returns its first line. A reply
-// spans several lines when the code is followed by '-', and ends at "<code> ".
+// spans several lines when a 3-digit code is followed by '-', and ends at
+// "<code> " or a bare "<code>".
 func (c *lineConn) readReply() (string, error) {
 	first, err := c.readLine()
 	if err != nil {
 		return "", err
 	}
-	if len(first) < 4 || first[3] != '-' {
+	if len(first) < 4 || first[3] != '-' || !isReplyCode(first[:3]) {
 		return first, nil
 	}
 	code := first[:3]
@@ -181,12 +182,24 @@ func (c *lineConn) readReply() (string, error) {
 	return "", fmt.Errorf("reply exceeds %d lines", maxReplyLines)
 }
 
+func isReplyCode(s string) bool {
+	return len(s) == 3 &&
+		s[0] >= '0' && s[0] <= '9' &&
+		s[1] >= '0' && s[1] <= '9' &&
+		s[2] >= '0' && s[2] <= '9'
+}
+
+func hasReplyCode(line, code string) bool {
+	return strings.HasPrefix(line, code) &&
+		(len(line) == len(code) || line[len(code)] == ' ' || line[len(code)] == '-')
+}
+
 func (c *lineConn) expectCode(code string) error {
 	first, err := c.readReply()
 	if err != nil {
 		return err
 	}
-	if !strings.HasPrefix(first, code) {
+	if !hasReplyCode(first, code) {
 		return unexpectedReply(first)
 	}
 	return nil
@@ -300,13 +313,13 @@ func negotiateFTP(conn net.Conn) error {
 	c := newLineConn(conn)
 	greeting, err := c.readReply()
 	// a busy server announces a delay with 120 before the 220 greeting (RFC 959 5.4)
-	if err == nil && strings.HasPrefix(greeting, "120") {
+	if err == nil && hasReplyCode(greeting, "120") {
 		greeting, err = c.readReply()
 	}
 	if err != nil {
 		return err
 	}
-	if !strings.HasPrefix(greeting, "220") {
+	if !hasReplyCode(greeting, "220") {
 		return unexpectedReply(greeting)
 	}
 	if err := c.send("AUTH TLS"); err != nil {

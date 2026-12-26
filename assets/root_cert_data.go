@@ -1,9 +1,11 @@
 package assets
 
 import (
+	"bytes"
 	"crypto/x509"
 	_ "embed"
 	"encoding/pem"
+	"errors"
 	"fmt"
 
 	"github.com/projectdiscovery/gologger"
@@ -26,23 +28,39 @@ func init() {
 // ParseCertificates parses certificates from data
 func ParseCertificates(data []byte) ([]*x509.Certificate, error) {
 	var parsedCerts []*x509.Certificate
-	var err error
-	block, rest := pem.Decode(data)
-	for block != nil {
+	var errs []error
+	expectedCertBlocks := countCertPEMHeaders(data)
+	decodedCertBlocks := 0
+	for rest := data; len(rest) > 0; {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
 		if block.Type == "CERTIFICATE" {
+			decodedCertBlocks++
 			cert, errx := x509.ParseCertificate(block.Bytes)
 			if errx != nil {
-				err = fmt.Errorf("could not parse certificate: %s", errx)
+				errs = append(errs, fmt.Errorf("could not parse certificate: %w", errx))
 				continue
 			}
 			parsedCerts = append(parsedCerts, cert)
 		}
-		if len(rest) == 0 {
-			break
-		}
-		block, rest = pem.Decode(rest)
 	}
-	return parsedCerts, err
+	if decodedCertBlocks < expectedCertBlocks {
+		errs = append(errs, fmt.Errorf("could not decode %d PEM certificate block(s)", expectedCertBlocks-decodedCertBlocks))
+	}
+	return parsedCerts, errors.Join(errs...)
+}
+
+func countCertPEMHeaders(data []byte) int {
+	count := 0
+	for line := range bytes.SplitSeq(data, []byte("\n")) {
+		if bytes.Equal(bytes.TrimRight(line, " \t\r"), []byte("-----BEGIN CERTIFICATE-----")) {
+			count++
+		}
+	}
+	return count
 }
 
 // IsRootCert checks if cert is root certificate

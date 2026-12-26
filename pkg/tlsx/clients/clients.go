@@ -447,6 +447,7 @@ func IsMisMatchedCert(host string, alternativeNames []string) bool {
 	if host == "" {
 		return true
 	}
+	hostIsIP := hostAsIP(host) != nil
 	hostTokens := strings.Split(host, ".")
 	for _, alternativeName := range alternativeNames {
 		// if not wildcard, return false if name matches the host
@@ -455,6 +456,10 @@ func IsMisMatchedCert(host string, alternativeNames []string) bool {
 				return false
 			}
 		} else {
+			// IP addresses must not match wildcard DNS names (RFC 6125 / RFC 9525)
+			if hostIsIP {
+				continue
+			}
 			// try to match the wildcard name with host
 			nameTokens := strings.Split(alternativeName, ".")
 			if len(hostTokens) == len(nameTokens) {
@@ -573,6 +578,9 @@ func hostAsIP(host string) net.IP {
 func matchWildCardToken(name, host string) bool {
 	if !strings.Contains(name, "*") {
 		return strings.EqualFold(name, host)
+	}
+	if strings.Count(name, "*") > 1 {
+		return false
 	}
 	name, host = strings.ToLower(name), strings.ToLower(host)
 	nameSubTokens := strings.Split(name, "*")
