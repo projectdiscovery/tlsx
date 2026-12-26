@@ -30,8 +30,8 @@ var (
 )
 
 // Certain distro provide openssl config with different min protocol version ex: Ubuntu 18,19,20 etc
-// In such case temporary override using a temp file with below config
-// this temporary override is only done to openssl and not `LibreSSL`(due to certain inconsistencies)
+// In such case override using a config file in the user's cache directory with below config
+// this override is only done to openssl and not `LibreSSL`(due to certain inconsistencies).
 var openSSLConfig string = `openssl_conf = default_conf
 
 [ default_conf ]
@@ -61,6 +61,76 @@ func init() {
 	}
 }
 
+const (
+	configDirPerm  = 0o700
+	configFilePerm = 0o600
+)
+
+// writeOpenSSLConfig writes openSSLConfig to <user cache dir>/tlsx/openssl.cnf
+// and returns its path. When the user cache dir is unknown or not writable
+// (HOME unset, read-only root filesystem), it falls back to a new file with a
+// random name in os.TempDir, owned by the current user. It never uses a fixed
+// file name in os.TempDir, which is shared by all users on most Linux systems:
+// the first user to write it owns it, and other users can neither write nor
+// trust it.
+func writeOpenSSLConfig() (string, error) {
+	path, err := writeCachedOpenSSLConfig()
+	if err == nil {
+		return path, nil
+	}
+
+	path, tmpErr := writeTempOpenSSLConfig()
+	if tmpErr != nil {
+		return "", fmt.Errorf("%w; %w", err, tmpErr)
+	}
+
+	return path, nil
+}
+
+// writeTempOpenSSLConfig writes openSSLConfig to a new file in os.TempDir.
+func writeTempOpenSSLConfig() (string, error) {
+	f, err := os.CreateTemp("", "tlsx-openssl-*.cnf")
+	if err != nil {
+		return "", fmt.Errorf("could not create temp config file: %w", err)
+	}
+
+	_, err = f.WriteString(openSSLConfig)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+
+	if err != nil {
+		_ = os.Remove(f.Name())
+		return "", fmt.Errorf("could not write temp config file: %w", err)
+	}
+
+	return f.Name(), nil
+}
+
+// writeCachedOpenSSLConfig writes openSSLConfig to <user cache dir>/tlsx/openssl.cnf.
+func writeCachedOpenSSLConfig() (string, error) {
+	cacheDir, err := os.UserCacheDir()
+	if err != nil {
+		return "", fmt.Errorf("could not locate user cache dir: %w", err)
+	}
+
+	dir := filepath.Join(cacheDir, "tlsx")
+
+	err = os.MkdirAll(dir, configDirPerm)
+	if err != nil {
+		return "", fmt.Errorf("could not create config dir: %w", err)
+	}
+
+	path := filepath.Join(dir, "openssl.cnf")
+
+	err = os.WriteFile(path, []byte(openSSLConfig), configFilePerm)
+	if err != nil {
+		return "", fmt.Errorf("could not write config file: %w", err)
+	}
+
+	return path, nil
+}
+
 // fetch openssl version
 func openSSLSetup() errorutils.Error { //nolint
 	// run the version probe without exporting OPENSSL_CONF: the generated
@@ -82,11 +152,9 @@ func openSSLSetup() errorutils.Error { //nolint
 	OpenSSLVersion := arr[1]
 	// This config is only valid for openssl and not "LibreSSL"
 	if !IsLibreSSL {
-		OPENSSL_CONF = filepath.Join(os.TempDir(), "openssl.cnf")
-		err := os.WriteFile(OPENSSL_CONF, []byte(openSSLConfig), 0600)
+		OPENSSL_CONF, err = writeOpenSSLConfig()
 		if err != nil {
-			gologger.Debug().Label("openssl").Msg("Failed to create openssl.cnf file")
-			OPENSSL_CONF = ""
+			gologger.Debug().Label("openssl").Msgf("Failed to create openssl.cnf file: %v", err)
 		}
 		PkgTag = "OpenSSL" + OpenSSLVersion
 	} else {
