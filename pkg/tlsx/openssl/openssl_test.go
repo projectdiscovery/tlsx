@@ -83,6 +83,10 @@ func TestTLS13TraceIsOptional(t *testing.T) {
 }
 
 func TestTLS13CipherSuiteArgs(t *testing.T) {
+	oldLibreSSL := IsLibreSSL
+	t.Cleanup(func() { IsLibreSSL = oldLibreSSL })
+	IsLibreSSL = false
+
 	opts := &Options{
 		Address:      "example.test:443",
 		Protocol:     TLSv1_3,
@@ -99,8 +103,6 @@ func TestTLS13CipherSuiteArgs(t *testing.T) {
 	require.Contains(t, legacyArgs, "-cipher")
 	require.NotContains(t, legacyArgs, "-ciphersuites")
 
-	oldLibreSSL := IsLibreSSL
-	t.Cleanup(func() { IsLibreSSL = oldLibreSSL })
 	IsLibreSSL = true
 	libresslArgs, err := (&Options{
 		Address:      "example.test:443",
@@ -445,11 +447,16 @@ func TestGetOpenSSLOptsCiphers(t *testing.T) {
 	})
 
 	t.Run("TLS 1.3 filters legacy ciphers from configured list", func(t *testing.T) {
+		tls13Ciphers := getTLS13CipherSuites(AllCiphersNames)
+		isTLS13 := make(map[string]struct{}, len(tls13Ciphers))
+		for _, cipher := range tls13Ciphers {
+			isTLS13[cipher] = struct{}{}
+		}
 		var tls13Cipher, legacyCipher string
 		for _, cipher := range AllCiphersNames {
-			if strings.HasPrefix(strings.ToUpper(cipher), "TLS_") && tls13Cipher == "" {
+			if _, ok := isTLS13[cipher]; ok && tls13Cipher == "" {
 				tls13Cipher = cipher
-			} else if !strings.HasPrefix(strings.ToUpper(cipher), "TLS_") && legacyCipher == "" {
+			} else if _, ok := isTLS13[cipher]; !ok && legacyCipher == "" {
 				legacyCipher = cipher
 			}
 		}
@@ -468,9 +475,14 @@ func TestGetOpenSSLOptsCiphers(t *testing.T) {
 	})
 
 	t.Run("TLS 1.3 rejects configured list without TLS 1.3 suites", func(t *testing.T) {
+		tls13Ciphers := getTLS13CipherSuites(AllCiphersNames)
+		isTLS13 := make(map[string]struct{}, len(tls13Ciphers))
+		for _, cipher := range tls13Ciphers {
+			isTLS13[cipher] = struct{}{}
+		}
 		var legacyCipher string
 		for _, cipher := range AllCiphersNames {
-			if !strings.HasPrefix(strings.ToUpper(cipher), "TLS_") {
+			if _, ok := isTLS13[cipher]; !ok {
 				legacyCipher = cipher
 				break
 			}
