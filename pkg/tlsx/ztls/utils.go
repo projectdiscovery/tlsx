@@ -70,7 +70,7 @@ func ConvertCertificateToResponse(options *clients.Options, hostname string, cer
 			SHA256: clients.SHA256Fingerprint(cert.Raw),
 		},
 		Serial:             clients.FormatToSerialNumber(cert.SerialNumber),
-		PublicKeyAlgorithm: clients.AlgorithmName(cert.PublicKeyAlgorithm),
+		PublicKeyAlgorithm: clients.PublicKeyAlgorithmName(cert.PublicKeyAlgorithm),
 		PublicKeyBits:      clients.PublicKeyBits(cert.PublicKey),
 	}
 	if options.DisplayDns {

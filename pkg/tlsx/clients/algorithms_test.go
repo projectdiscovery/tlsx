@@ -102,10 +102,12 @@ func TestCertificateAlgorithmsMLDSA(t *testing.T) {
 	require.Equal(t, "ML-DSA-65", response.SignatureAlgorithm)
 
 	// zcrypto spells ML-DSA differently from crypto/x509, which is why ztls
-	// reads the signature name through crypto/x509
+	// reads the signature name through crypto/x509 and the key name through
+	// PublicKeyAlgorithmName
 	zcert, err := zx509.ParseCertificate(der)
 	require.NoError(t, err)
 	require.Equal(t, "MLDSA65", AlgorithmName(zcert.PublicKeyAlgorithm))
+	require.Equal(t, "ML-DSA", PublicKeyAlgorithmName(zcert.PublicKeyAlgorithm))
 	require.Equal(t, "MLDSA65", AlgorithmName(zcert.SignatureAlgorithm))
 	require.Equal(t, "ML-DSA-65", SignatureAlgorithmFromCertificate(der))
 	require.Zero(t, PublicKeyBits(zcert.PublicKey))
