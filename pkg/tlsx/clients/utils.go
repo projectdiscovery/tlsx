@@ -21,8 +21,14 @@ import (
 func Convertx509toResponse(options *Options, hostname string, cert *x509.Certificate, showcert bool) *CertificateResponse {
 	domainNames := []string{cert.Subject.CommonName}
 	domainNames = append(domainNames, cert.DNSNames...)
+	// Subject alternative names cover both DNS names and IP addresses. A
+	// certificate that is only valid for an IP address has no DNS names at
+	// all, so listing DNSNames alone reports it as having no names.
+	subjectAN := make([]string, 0, len(cert.DNSNames)+len(cert.IPAddresses))
+	subjectAN = append(subjectAN, cert.DNSNames...)
+	subjectAN = append(subjectAN, IPAddressesToStrings(cert.IPAddresses)...)
 	response := &CertificateResponse{
-		SubjectAN:          cert.DNSNames,
+		SubjectAN:          subjectAN,
 		Emails:             cert.EmailAddresses,
 		NotBefore:          cert.NotBefore,
 		NotAfter:           cert.NotAfter,
@@ -91,6 +97,9 @@ func IPAddressesToStrings(ips []net.IP) []string {
 func GetUniqueDomainsFromCert(resp *CertificateResponse) []string {
 	domains := map[string]struct{}{}
 	for _, domain := range resp.SubjectAN {
+		if net.ParseIP(domain) != nil {
+			continue
+		}
 		domains[trimWildcardPrefix(domain)] = struct{}{}
 	}
 	if resp.SubjectCN != "" {
