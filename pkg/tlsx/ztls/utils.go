@@ -1,6 +1,10 @@
 package ztls
 
 import (
+	"bytes"
+	"crypto/x509/pkix"
+	"encoding/asn1"
+
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/clients"
 	errorutil "github.com/projectdiscovery/utils/errors" //nolint
 	"github.com/zmap/zcrypto/tls"
@@ -35,18 +39,131 @@ func toZTLSCiphers(items []string) ([]uint16, error) {
 	return convertedCiphers, nil
 }
 
+// signatureAlgorithmName returns the signature algorithm of an already parsed zcrypto certificate.
+// It matches the standard library classification without reparsing the complete certificate.
+func signatureAlgorithmName(cert *x509.Certificate) string {
+	if ai, ok := signatureAlgorithmIdentifier(cert.RawTBSCertificate); ok {
+		if name, ok := standardSignatureAlgorithmName(ai); ok {
+			return name
+		}
+	}
+	switch cert.SignatureAlgorithm {
+	case x509.MLDSA44Sig:
+		return "ML-DSA-44"
+	case x509.MLDSA65Sig:
+		return "ML-DSA-65"
+	case x509.MLDSA87Sig:
+		return "ML-DSA-87"
+	case x509.MD2WithRSA:
+		return oidMD2WithRSA.String()
+	}
+	if name := cert.SignatureAlgorithmName(); name != "" {
+		return name
+	}
+	return "unknown"
+}
+
+var (
+	oidMD2WithRSA = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 2}
+	oidRSAPSS     = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 10}
+	oidMGF1       = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 8}
+	oidSHA256     = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 1}
+	oidSHA384     = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 2}
+	oidSHA512     = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 3}
+	oidEd25519    = asn1.ObjectIdentifier{1, 3, 101, 112}
+	oidMLDSA44    = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 17}
+	oidMLDSA65    = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 18}
+	oidMLDSA87    = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 19}
+)
+
+// signatureAlgorithmIdentifier extracts the signature AlgorithmIdentifier from the TBSCertificate.
+func signatureAlgorithmIdentifier(rawTBSCertificate []byte) (pkix.AlgorithmIdentifier, bool) {
+	var tbs struct {
+		Version            int `asn1:"optional,explicit,default:0,tag:0"`
+		SerialNumber       asn1.RawValue
+		SignatureAlgorithm pkix.AlgorithmIdentifier
+	}
+	if rest, err := asn1.Unmarshal(rawTBSCertificate, &tbs); err != nil || len(rest) != 0 {
+		return pkix.AlgorithmIdentifier{}, false
+	}
+	return tbs.SignatureAlgorithm, true
+}
+
+// standardSignatureAlgorithmName handles cases where Go's crypto/x509 classifier is stricter
+// or more permissive than zcrypto.
+func standardSignatureAlgorithmName(ai pkix.AlgorithmIdentifier) (string, bool) {
+	switch {
+	case ai.Algorithm.Equal(oidMD2WithRSA):
+		return ai.Algorithm.String(), true
+	case ai.Algorithm.Equal(oidRSAPSS):
+		if name := rsaPSSSignatureAlgorithmName(ai.Parameters); name != "" {
+			return name, true
+		}
+		return ai.Algorithm.String(), true
+	case ai.Algorithm.Equal(oidEd25519):
+		if len(ai.Parameters.FullBytes) != 0 {
+			return ai.Algorithm.String(), true
+		}
+		return "Ed25519", true
+	case ai.Algorithm.Equal(oidMLDSA44), ai.Algorithm.Equal(oidMLDSA65), ai.Algorithm.Equal(oidMLDSA87):
+		if len(ai.Parameters.FullBytes) != 0 {
+			return ai.Algorithm.String(), true
+		}
+		switch {
+		case ai.Algorithm.Equal(oidMLDSA44):
+			return "ML-DSA-44", true
+		case ai.Algorithm.Equal(oidMLDSA65):
+			return "ML-DSA-65", true
+		default:
+			return "ML-DSA-87", true
+		}
+	}
+	return "", false
+}
+
+type pssParameters struct {
+	Hash         pkix.AlgorithmIdentifier `asn1:"explicit,tag:0"`
+	MGF          pkix.AlgorithmIdentifier `asn1:"explicit,tag:1"`
+	SaltLength   int                      `asn1:"explicit,tag:2"`
+	TrailerField int                      `asn1:"optional,explicit,tag:3,default:1"`
+}
+
+// rsaPSSSignatureAlgorithmName mirrors crypto/x509's getSignatureAlgorithmFromAI:
+// only SHA-256/384/512 with MGF1 of the same hash and a matching salt length are
+// valid RSASSA-PSS parameter sets. Any other parameter set is reported by its OID.
+func rsaPSSSignatureAlgorithmName(rawParameters asn1.RawValue) string {
+	var params pssParameters
+	if _, err := asn1.Unmarshal(rawParameters.FullBytes, &params); err != nil {
+		return ""
+	}
+	var mgf1Hash pkix.AlgorithmIdentifier
+	if _, err := asn1.Unmarshal(params.MGF.Parameters.FullBytes, &mgf1Hash); err != nil {
+		return ""
+	}
+	if (len(params.Hash.Parameters.FullBytes) != 0 && !bytes.Equal(params.Hash.Parameters.FullBytes, asn1.NullBytes)) ||
+		!params.MGF.Algorithm.Equal(oidMGF1) ||
+		!mgf1Hash.Algorithm.Equal(params.Hash.Algorithm) ||
+		(len(mgf1Hash.Parameters.FullBytes) != 0 && !bytes.Equal(mgf1Hash.Parameters.FullBytes, asn1.NullBytes)) ||
+		params.TrailerField != 1 {
+		return ""
+	}
+	switch {
+	case params.Hash.Algorithm.Equal(oidSHA256) && params.SaltLength == 32:
+		return "SHA256-RSAPSS"
+	case params.Hash.Algorithm.Equal(oidSHA384) && params.SaltLength == 48:
+		return "SHA384-RSAPSS"
+	case params.Hash.Algorithm.Equal(oidSHA512) && params.SaltLength == 64:
+		return "SHA512-RSAPSS"
+	}
+	return ""
+}
+
 // ConvertCertificateToResponse using zcrypto x509
 func ConvertCertificateToResponse(options *clients.Options, hostname string, cert *x509.Certificate) *clients.CertificateResponse {
 	if cert == nil {
 		return nil
 	}
-	signatureAlgorithm := clients.SignatureAlgorithmFromCertificate(cert.Raw)
-	if signatureAlgorithm == "" {
-		signatureAlgorithm = cert.SignatureAlgorithmName()
-	}
-	if signatureAlgorithm == "" {
-		signatureAlgorithm = "unknown"
-	}
+	signatureAlgorithm := signatureAlgorithmName(cert)
 	response := &clients.CertificateResponse{
 		SubjectAN:          cert.DNSNames,
 		Emails:             cert.EmailAddresses,
