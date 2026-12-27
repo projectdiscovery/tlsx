@@ -8,6 +8,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"math/big"
+	"net"
 	"testing"
 	"time"
 
@@ -269,4 +270,47 @@ func TestCertificateToResponseAlgorithms(t *testing.T) {
 	assert.Equal(t, "ECDSA", response.PublicKeyAlgorithm)
 	assert.Equal(t, 256, response.PublicKeyBits)
 	assert.Equal(t, "ECDSA-SHA256", response.SignatureAlgorithm)
+}
+
+func TestCertificateToResponseSubjectANIncludesIPAddresses(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "ip-san.example.com"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		DNSNames:     []string{"ip-san.example.com", "*.wild.example.com"},
+		IPAddresses:  []net.IP{net.ParseIP("10.0.0.5"), net.ParseIP("2001:db8::5")},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+
+	response := ConvertCertificateToResponse(cert, "Test Log Source", false)
+	require.NotNil(t, response)
+	assert.Equal(t, []string{"ip-san.example.com", "*.wild.example.com", "10.0.0.5", "2001:db8::5"}, response.SubjectAN)
+	assert.Equal(t, []string{"ip-san.example.com", "*.wild.example.com"}, cert.DNSNames)
+}
+
+func TestCertificateToResponseSubjectANOnlyIPAddresses(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		IPAddresses:  []net.IP{net.ParseIP("192.168.1.10")},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+
+	response := ConvertCertificateToResponse(cert, "Test Log Source", false)
+	require.NotNil(t, response)
+	assert.Equal(t, "192.168.1.10", response.Host)
+	assert.Equal(t, []string{"192.168.1.10"}, response.SubjectAN)
 }

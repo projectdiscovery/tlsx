@@ -47,8 +47,11 @@ func ConvertCertificateToResponse(options *clients.Options, hostname string, cer
 	if signatureAlgorithm == "" {
 		signatureAlgorithm = "unknown"
 	}
+	subjectAN := make([]string, 0, len(cert.DNSNames)+len(cert.IPAddresses))
+	subjectAN = append(subjectAN, cert.DNSNames...)
+	subjectAN = append(subjectAN, clients.IPAddressesToStrings(cert.IPAddresses)...)
 	response := &clients.CertificateResponse{
-		SubjectAN:          cert.DNSNames,
+		SubjectAN:          subjectAN,
 		Emails:             cert.EmailAddresses,
 		NotBefore:          cert.NotBefore,
 		NotAfter:           cert.NotAfter,
