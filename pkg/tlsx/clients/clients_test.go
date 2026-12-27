@@ -365,3 +365,35 @@ func TestIsTLSRevokedStatus(t *testing.T) {
 		})
 	}
 }
+
+// A certificate can be valid for an IP address through an IP subject
+// alternative name. Those names belong in SubjectAN like any other SAN: a
+// response that lists only the DNS names reports a certificate with no names
+// at all when the IP is the only thing it covers.
+func TestConvertx509toResponseSubjectANIncludesIPAddresses(t *testing.T) {
+	cert := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "ip-san.example.com"},
+		DNSNames:     []string{"ip-san.example.com", "*.wild.example.com"},
+		IPAddresses:  []net.IP{net.ParseIP("10.0.0.5"), net.ParseIP("2001:db8::5")},
+	}
+
+	response := Convertx509toResponse(&Options{}, "10.0.0.5", cert, false)
+	assert.Equal(t, []string{"ip-san.example.com", "*.wild.example.com", "10.0.0.5", "2001:db8::5"}, response.SubjectAN)
+	assert.False(t, response.MisMatched)
+
+	// The conversion must not append to the certificate's own slice.
+	assert.Equal(t, []string{"ip-san.example.com", "*.wild.example.com"}, cert.DNSNames)
+}
+
+// A certificate whose only names are IP addresses still has names.
+func TestConvertx509toResponseSubjectANOnlyIPAddresses(t *testing.T) {
+	cert := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: "internal"},
+		IPAddresses:  []net.IP{net.ParseIP("192.168.1.10")},
+	}
+
+	response := Convertx509toResponse(&Options{}, "192.168.1.10", cert, false)
+	assert.Equal(t, []string{"192.168.1.10"}, response.SubjectAN)
+}
