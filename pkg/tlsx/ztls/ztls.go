@@ -193,13 +193,13 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 	}
 	if hl != nil {
 		if hl.ServerCertificates != nil {
-			response.CertificateResponse = ConvertCertificateToResponse(c.options, hostname, ParseSimpleTLSCertificate(hl.ServerCertificates.Certificate))
+			response.CertificateResponse = ConvertCertificateToResponse(c.options, clients.CertificateHost(hostname, options.SNI), ParseSimpleTLSCertificate(hl.ServerCertificates.Certificate))
 			if response.CertificateResponse != nil {
 				response.Untrusted = clients.IsZTLSUntrustedCA(hl.ServerCertificates.Chain)
 			}
 			if c.options.TLSChain {
 				for _, cert := range hl.ServerCertificates.Chain {
-					response.Chain = append(response.Chain, ConvertCertificateToResponse(c.options, hostname, ParseSimpleTLSCertificate(cert)))
+					response.Chain = append(response.Chain, ConvertCertificateToResponse(c.options, clients.CertificateHost(hostname, options.SNI), ParseSimpleTLSCertificate(cert)))
 				}
 			}
 		}

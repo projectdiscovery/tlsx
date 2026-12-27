@@ -435,12 +435,19 @@ func ConvertCertificateToResponseWithMeta(cert *x509.Certificate, sourceName str
 		host = cert.DNSNames[0]
 	} else if cert.Subject.CommonName != "" {
 		host = cert.Subject.CommonName
+	} else if len(cert.IPAddresses) > 0 {
+		host = cert.IPAddresses[0].String()
 	}
 
 	// Skip certificates without a hostname
 	if host == "" {
 		return nil
 	}
+
+	// Subject alternative names cover both DNS names and IP addresses.
+	subjectAN := make([]string, 0, len(cert.DNSNames)+len(cert.IPAddresses))
+	subjectAN = append(subjectAN, cert.DNSNames...)
+	subjectAN = append(subjectAN, clients.IPAddressesToStrings(cert.IPAddresses)...)
 
 	// Create certificate response
 	signatureAlgorithm := clients.SignatureAlgorithmFromCertificate(cert.Raw)
@@ -453,7 +460,7 @@ func ConvertCertificateToResponseWithMeta(cert *x509.Certificate, sourceName str
 		SignatureAlgorithm: signatureAlgorithm,
 		SubjectDN:          cert.Subject.String(),
 		SubjectCN:          cert.Subject.CommonName,
-		SubjectAN:          cert.DNSNames,
+		SubjectAN:          subjectAN,
 		Serial:             cert.SerialNumber.String(),
 		IssuerDN:           cert.Issuer.String(),
 		IssuerCN:           cert.Issuer.CommonName,

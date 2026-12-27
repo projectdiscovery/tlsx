@@ -438,6 +438,16 @@ func IsSelfSigned(authorityKeyID, subjectKeyID []byte, SANs []string) bool {
 	return false
 }
 
+// CertificateHost returns the name a certificate is checked against for a
+// mismatch: the server name given with -sni, which is the name the server
+// chose its certificate for, or the target host when none was given.
+func CertificateHost(hostname, sni string) string {
+	if sni != "" {
+		return sni
+	}
+	return hostname
+}
+
 // IsMisMatchedCert returns true if cert names(subject common name + alternative names) does not contain host
 func IsMisMatchedCert(host string, alternativeNames []string) bool {
 	// A fully qualified host may end with a dot ("example.com."); it names the

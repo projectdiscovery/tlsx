@@ -133,7 +133,7 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 		Port:                port,
 		Version:             resp.Session.getTLSVersion(),
 		SupportedGroups:     resp.SupportedGroups,
-		CertificateResponse: clients.Convertx509toResponse(c.options, hostname, resp.AllCerts[0], c.options.Cert),
+		CertificateResponse: clients.Convertx509toResponse(c.options, clients.CertificateHost(hostname, options.SNI), resp.AllCerts[0], c.options.Cert),
 		Cipher:              resp.Session.Cipher,
 		TLSConnection:       "openssl",
 		ServerName:          opensslOpts.ServerName,
@@ -158,7 +158,7 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 	if c.options.TLSChain {
 		responses := []*clients.CertificateResponse{}
 		for _, v := range chainCerts {
-			responses = append(responses, clients.Convertx509toResponse(c.options, hostname, v, c.options.Cert))
+			responses = append(responses, clients.Convertx509toResponse(c.options, clients.CertificateHost(hostname, options.SNI), v, c.options.Cert))
 		}
 		response.Chain = responses
 	}
