@@ -68,6 +68,9 @@ func negotiatedVersion(hello *tls.ServerHello) uint16 {
 
 // New creates a new grabbing client using crypto/tls
 func New(options *clients.Options) (*Client, error) {
+	if options == nil {
+		return nil, errorutil.NewWithTag("ztls", "options cannot be nil") //nolint
+	}
 	c := &Client{
 		tlsConfig: &tls.Config{
 			CertsOnly:          options.CertsOnly,

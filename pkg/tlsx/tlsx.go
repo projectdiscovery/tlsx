@@ -36,6 +36,9 @@ type groupEnumerator interface {
 // ValidateQUIC refuses options that have no quic implementation, so they
 // fail loudly instead of silently scanning over tcp or being ignored.
 func ValidateQUIC(options *clients.Options) error {
+	if options == nil {
+		return errkit.New("options cannot be nil")
+	}
 	unsupported := ""
 	switch {
 	case options.CertsOnly:
@@ -104,6 +107,9 @@ var newMu sync.Mutex
 
 // New creates a new tlsx service module
 func New(options *clients.Options) (*Service, error) {
+	if options == nil {
+		return nil, errkit.New("options cannot be nil")
+	}
 	newMu.Lock()
 	defer newMu.Unlock()
 

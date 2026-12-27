@@ -24,6 +24,9 @@ type Client struct {
 
 // New creates a new grabbing client using auto fallback
 func New(options *clients.Options) (*Client, error) {
+	if options == nil {
+		return nil, errkit.New("options cannot be nil")
+	}
 	tlsClient, tlsErr := tls.New(options)
 	ztlsClient, ztlsErr := ztls.New(options)
 	opensslClient, opensslErr := openssl.New(options)

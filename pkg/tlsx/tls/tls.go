@@ -49,6 +49,9 @@ var versionToTLSVersionString = map[uint16]string{
 
 // New creates a new grabbing client using crypto/tls
 func New(options *clients.Options) (*Client, error) {
+	if options == nil {
+		return nil, errorutil.NewWithTag("ctls", "options cannot be nil") //nolint
+	}
 	c := &Client{
 		tlsConfig: &tls.Config{
 			MinVersion:         tls.VersionTLS10,
