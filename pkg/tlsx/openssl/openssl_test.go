@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -716,4 +717,97 @@ func TestUntrustedExcludesLeafOfChainHandshake(t *testing.T) {
 	require.Equal(t, "first.localhost", response.SubjectCN)
 	require.EqualValues(t, 2, handshakes.Load())
 	require.False(t, response.Untrusted)
+}
+
+// TestOpenSSLSetupConfigInUserCache checks that the generated config does not
+// depend on a fixed file name in the shared temp directory, which another user
+// may own.
+func TestOpenSSLSetupConfigInUserCache(t *testing.T) { //nolint:paralleltest // sets env vars and package globals
+	if !IsAvailable() || IsLibreSSL {
+		t.Skip("requires an OpenSSL (not LibreSSL) binary in PATH")
+	}
+
+	oldConf, oldLibre, oldTag := OPENSSL_CONF, IsLibreSSL, PkgTag
+
+	t.Cleanup(func() { OPENSSL_CONF, IsLibreSSL, PkgTag = oldConf, oldLibre, oldTag })
+
+	// A directory named openssl.cnf stands in for a file owned by another
+	// user: writing to it fails even for root.
+	tmp := t.TempDir()
+	for _, env := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(env, tmp)
+	}
+
+	require.NoError(t, os.Mkdir(filepath.Join(tmp, "openssl.cnf"), 0o700))
+
+	cache := t.TempDir()
+	for _, env := range []string{"XDG_CACHE_HOME", "HOME", "LocalAppData"} {
+		t.Setenv(env, cache)
+	}
+
+	cacheDir, err := os.UserCacheDir()
+	require.NoError(t, err)
+
+	require.Nil(t, openSSLSetup())
+	require.NotEmpty(t, OPENSSL_CONF)
+	require.True(t, strings.HasPrefix(OPENSSL_CONF, cacheDir+string(filepath.Separator)),
+		"%s is not under %s", OPENSSL_CONF, cacheDir)
+
+	content, err := os.ReadFile(OPENSSL_CONF)
+	require.NoError(t, err)
+	require.Equal(t, openSSLConfig, string(content))
+
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(OPENSSL_CONF)
+		require.NoError(t, err)
+		require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	}
+}
+
+// TestOpenSSLSetupNoUserCacheDir checks that setup falls back to a new file
+// with a random name in the temp directory, never the shared fixed
+// openssl.cnf, when the user cache directory is unknown or not writable.
+func TestOpenSSLSetupNoUserCacheDir(t *testing.T) { //nolint:paralleltest // sets env vars and package globals
+	if !IsAvailable() || IsLibreSSL {
+		t.Skip("requires an OpenSSL (not LibreSSL) binary in PATH")
+	}
+
+	oldConf, oldLibre, oldTag := OPENSSL_CONF, IsLibreSSL, PkgTag
+
+	t.Cleanup(func() { OPENSSL_CONF, IsLibreSSL, PkgTag = oldConf, oldLibre, oldTag })
+
+	// A regular file where the cache dir should be makes it unwritable.
+	notDir := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(notDir, nil, 0o600))
+
+	for name, cache := range map[string]string{"unset": "", "unwritable": notDir} {
+		t.Run(name, func(t *testing.T) {
+			tmp := t.TempDir()
+			for _, env := range []string{"TMPDIR", "TMP", "TEMP"} {
+				t.Setenv(env, tmp)
+			}
+
+			// Another user's fixed config must not be used.
+			require.NoError(t, os.Mkdir(filepath.Join(tmp, "openssl.cnf"), 0o700))
+
+			for _, env := range []string{"XDG_CACHE_HOME", "HOME", "LocalAppData"} {
+				t.Setenv(env, cache)
+			}
+
+			require.Nil(t, openSSLSetup())
+			require.NotEmpty(t, OPENSSL_CONF)
+			require.Equal(t, tmp, filepath.Dir(OPENSSL_CONF))
+			require.NotEqual(t, "openssl.cnf", filepath.Base(OPENSSL_CONF))
+
+			content, err := os.ReadFile(OPENSSL_CONF)
+			require.NoError(t, err)
+			require.Equal(t, openSSLConfig, string(content))
+
+			if runtime.GOOS != "windows" {
+				info, err := os.Stat(OPENSSL_CONF)
+				require.NoError(t, err)
+				require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+			}
+		})
+	}
 }
