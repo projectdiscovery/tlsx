@@ -97,6 +97,9 @@ func IPAddressesToStrings(ips []net.IP) []string {
 func GetUniqueDomainsFromCert(resp *CertificateResponse) []string {
 	domains := map[string]struct{}{}
 	for _, domain := range resp.SubjectAN {
+		if net.ParseIP(domain) != nil {
+			continue
+		}
 		domains[trimWildcardPrefix(domain)] = struct{}{}
 	}
 	if resp.SubjectCN != "" {

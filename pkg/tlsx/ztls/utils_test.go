@@ -79,3 +79,24 @@ func TestConvertCertificateToResponseSubjectANOnlyIPAddresses(t *testing.T) {
 	require.NotNil(t, response)
 	require.Equal(t, []string{"192.168.1.10"}, response.SubjectAN)
 }
+
+func TestConvertCertificateToResponseDomainsSkipIPAddresses(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(4),
+		Subject:      pkix.Name{CommonName: "ip-san.example.com"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		DNSNames:     []string{"ip-san.example.com", "*.wild.example.com"},
+		IPAddresses:  []net.IP{net.ParseIP("10.0.0.5"), net.ParseIP("2001:db8::5")},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	require.NoError(t, err)
+	cert, err := zx509.ParseCertificate(der)
+	require.NoError(t, err)
+
+	response := ConvertCertificateToResponse(&clients.Options{DisplayDns: true}, "10.0.0.5", cert)
+	require.NotNil(t, response)
+	require.ElementsMatch(t, []string{"ip-san.example.com", "wild.example.com"}, response.Domains)
+}

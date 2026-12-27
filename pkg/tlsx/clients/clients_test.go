@@ -397,3 +397,17 @@ func TestConvertx509toResponseSubjectANOnlyIPAddresses(t *testing.T) {
 	response := Convertx509toResponse(&Options{}, "192.168.1.10", cert, false)
 	assert.Equal(t, []string{"192.168.1.10"}, response.SubjectAN)
 }
+
+// IP subject alternative names are not hostnames: the unique domains list
+// must not include them.
+func TestConvertx509toResponseDomainsSkipIPAddresses(t *testing.T) {
+	cert := &x509.Certificate{
+		SerialNumber: big.NewInt(3),
+		Subject:      pkix.Name{CommonName: "ip-san.example.com"},
+		DNSNames:     []string{"ip-san.example.com", "*.wild.example.com"},
+		IPAddresses:  []net.IP{net.ParseIP("10.0.0.5"), net.ParseIP("2001:db8::5")},
+	}
+
+	response := Convertx509toResponse(&Options{DisplayDns: true}, "10.0.0.5", cert, false)
+	assert.ElementsMatch(t, []string{"ip-san.example.com", "wild.example.com"}, response.Domains)
+}
