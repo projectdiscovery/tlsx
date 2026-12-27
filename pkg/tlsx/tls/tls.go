@@ -128,7 +128,7 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 	}
 
 	if c.options.QUIC {
-		return c.connectQUIC(ctx, hostname, ip, port, config)
+		return c.connectQUIC(ctx, hostname, ip, port, config, options.SNI)
 	}
 
 	// setup a net conn
@@ -175,7 +175,7 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 	if err != nil {
 		return nil, err
 	}
-	response, err := c.newResponse(hostname, resolvedIP, port, config.ServerName, conn.ConnectionState())
+	response, err := c.newResponse(hostname, resolvedIP, port, config.ServerName, options.SNI, conn.ConnectionState())
 	if err != nil {
 		return nil, err
 	}
@@ -186,7 +186,8 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 }
 
 // newResponse reports a completed handshake, whichever transport carried it
-func (c *Client) newResponse(hostname, resolvedIP, port, serverName string, connectionState tls.ConnectionState) (*clients.Response, error) {
+func (c *Client) newResponse(hostname, resolvedIP, port, serverName, sni string, connectionState tls.ConnectionState) (*clients.Response, error) {
+	certHost := clients.CertificateHost(hostname, sni)
 	if len(connectionState.PeerCertificates) == 0 {
 		return nil, errorutil.New("no certificates returned by server") //nolint
 	}
@@ -219,13 +220,13 @@ func (c *Client) newResponse(hostname, resolvedIP, port, serverName string, conn
 		ALPN:                connectionState.NegotiatedProtocol,
 		ConfiguredGroups:    slices.Clone(c.configuredGroups),
 		TLSConnection:       "ctls",
-		CertificateResponse: clients.Convertx509toResponse(c.options, hostname, leafCertificate, c.options.Cert),
+		CertificateResponse: clients.Convertx509toResponse(c.options, certHost, leafCertificate, c.options.Cert),
 		ServerName:          serverName,
 	}
 	response.Untrusted = clients.IsUntrustedCA(certificateChain)
 	if c.options.TLSChain {
 		for _, cert := range certificateChain {
-			response.Chain = append(response.Chain, clients.Convertx509toResponse(c.options, hostname, cert, c.options.Cert))
+			response.Chain = append(response.Chain, clients.Convertx509toResponse(c.options, certHost, cert, c.options.Cert))
 		}
 	}
 	return response, nil
