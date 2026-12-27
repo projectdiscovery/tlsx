@@ -451,6 +451,16 @@ func TestTLSChainAndVerificationUseCertificatesFromSameHandshake(t *testing.T) {
 	require.Equal(t, "example.com", verifiedResponse.SubjectAN[0])
 	require.Empty(t, verifiedResponse.Chain)
 	require.Equal(t, int32(1), handshakes.Load())
+
+	handshakes.Store(0)
+	defaultClient, err := New(&clients.Options{Timeout: 5})
+	require.NoError(t, err)
+	defaultResponse, err := defaultClient.ConnectWithOptions(host, host, port, clients.ConnectOptions{SNI: "example.com"})
+	require.NoError(t, err)
+	require.NotNil(t, defaultResponse)
+	require.Equal(t, "example.com", defaultResponse.SubjectAN[0])
+	require.Empty(t, defaultResponse.Chain)
+	require.Equal(t, int32(1), handshakes.Load())
 }
 
 // The untrusted check looks at the chain without the server certificate, as
@@ -680,40 +690,4 @@ func TestUntrustedExcludesLeafCertificate(t *testing.T) {
 
 		require.True(t, response.Untrusted)
 	})
-}
-
-// Without -tc or certificate verification the chain comes from a second
-// s_client run. A server that rotates certificates between the two handshakes
-// answers that run with another leaf, which is still the server's own
-// certificate and must not be judged as a chain CA.
-func TestUntrustedExcludesLeafOfChainHandshake(t *testing.T) {
-	root, rootKey := issueCert(t, "Local Test Root CA", true, nil, nil)
-	first, firstKey := issueCert(t, "first.localhost", false, root, rootKey)
-	second, secondKey := issueCert(t, "second.localhost", true, nil, nil)
-
-	var handshakes atomic.Int32
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = fmt.Fprint(w, "OK")
-	}))
-	server.TLS = &tls.Config{GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-		if handshakes.Add(1) == 1 {
-			return &tls.Certificate{PrivateKey: firstKey, Certificate: [][]byte{first.Raw}}, nil
-		}
-		return &tls.Certificate{PrivateKey: secondKey, Certificate: [][]byte{second.Raw}}, nil
-	}}
-	server.StartTLS()
-	t.Cleanup(server.Close)
-	host, port, err := net.SplitHostPort(strings.TrimPrefix(server.URL, "https://"))
-	require.NoError(t, err)
-
-	options := &clients.Options{}
-	options.Fastdialer, err = fastdialer.NewDialer(fastdialer.DefaultOptions)
-	require.NoError(t, err)
-	client := &Client{dialer: options.Fastdialer, options: options}
-	response, err := client.ConnectWithOptions(host, host, port, clients.ConnectOptions{SNI: "localhost"})
-	require.NoError(t, err)
-
-	require.Equal(t, "first.localhost", response.SubjectCN)
-	require.EqualValues(t, 2, handshakes.Load())
-	require.False(t, response.Untrusted)
 }
