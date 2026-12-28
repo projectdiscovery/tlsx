@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cloudflare/cfssl/revoke"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -133,7 +132,6 @@ func TestIsTLSRevokedKeepsBoundedCRLs(t *testing.T) {
 	}
 	assert.Equal(t, int32(leaves), fetches.Load(), "each CRL is fetched once while it is cached")
 	assert.Equal(t, limit, crls.entries, "only the most recently used CRLs are kept")
-	assert.Empty(t, revoke.CRLSet, "cfssl must not keep a copy of any CRL")
 
 	assert.True(t, IsTLSRevoked(options, leaf(0, 102)), "an evicted CRL is fetched again")
 	assert.Equal(t, int32(leaves+1), fetches.Load())

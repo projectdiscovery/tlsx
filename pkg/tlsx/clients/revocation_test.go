@@ -1,0 +1,228 @@
+package clients
+
+import (
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"fmt"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/projectdiscovery/fastdialer/fastdialer"
+	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/ocsp"
+	"golang.org/x/net/proxy"
+)
+
+// testCA returns a CA that can sign leaves and OCSP responses.
+func testCA(t *testing.T, now time.Time) ([]byte, *x509.Certificate, *ecdsa.PrivateKey) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "test CA"},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign | x509.KeyUsageDigitalSignature,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return der, cert, key
+}
+
+// testLeaf returns a leaf signed by ca, with the given CRL distribution points,
+// OCSP responders and issuer URL.
+func testLeaf(t *testing.T, ca *x509.Certificate, caKey crypto.Signer, now time.Time, distributionPoints, responders []string, issuerURL string) *x509.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(7),
+		Subject:               pkix.Name{CommonName: "leaf.test"},
+		DNSNames:              []string{"leaf.test"},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		CRLDistributionPoints: distributionPoints,
+		OCSPServer:            responders,
+	}
+	if issuerURL != "" {
+		template.IssuingCertificateURL = []string{issuerURL}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, ca, &key.PublicKey, caKey)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return cert
+}
+
+// The responder the certificate names decides how much the scanner reads. An
+// OCSP response for one certificate is a few kilobytes, so anything larger is
+// not a response, and must not be buffered.
+func TestIsTLSRevokedBoundsOCSPResponseSize(t *testing.T) {
+	now := time.Now()
+	caDER, ca, caKey := testCA(t, now)
+
+	const responseSize = 8 << 20
+	var served int64
+	var stoppedReading atomic.Bool
+	chunk := make([]byte, 1<<16)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ca.der" {
+			_, _ = w.Write(caDER)
+			return
+		}
+		atomic.StoreInt64(&served, 0)
+		for written := int64(0); written < responseSize; {
+			n, err := w.Write(chunk)
+			written += int64(n)
+			atomic.StoreInt64(&served, written)
+			if err != nil {
+				stoppedReading.Store(true)
+				return
+			}
+		}
+	}))
+	defer server.Close()
+
+	cert := testLeaf(t, ca, caKey, now, nil, []string{server.URL + "/ocsp"}, server.URL+"/ca.der")
+	require.False(t, IsTLSRevoked(&Options{Revoked: true}, cert), "an unreadable response leaves the status unknown")
+	require.Eventually(t, stoppedReading.Load, 5*time.Second, 10*time.Millisecond, "the scanner stopped reading the response")
+	require.Less(t, atomic.LoadInt64(&served), int64(responseSize), "the response was not read to the end")
+}
+
+// One certificate can name as many distribution points as it likes. Each one is
+// a request to a host it chose, so the check spends a bounded number of them,
+// and fetches the issuer once rather than once per distribution point.
+func TestIsTLSRevokedBoundsFetchesPerCertificate(t *testing.T) {
+	now := time.Now()
+	caDER, ca, caKey := testCA(t, now)
+	crlDER, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+		Number:     big.NewInt(1),
+		ThisUpdate: now.Add(-time.Hour),
+		NextUpdate: now.Add(time.Hour),
+	}, ca, caKey)
+	require.NoError(t, err)
+
+	var total, issuerFetches int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt64(&total, 1)
+		if r.URL.Path == "/ca.der" {
+			atomic.AddInt64(&issuerFetches, 1)
+			_, _ = w.Write(caDER)
+			return
+		}
+		_, _ = w.Write(crlDER)
+	}))
+	defer server.Close()
+
+	var distributionPoints []string
+	for i := 0; i < 200; i++ {
+		distributionPoints = append(distributionPoints, fmt.Sprintf("%s/crl/%d", server.URL, i))
+	}
+	cert := testLeaf(t, ca, caKey, now, distributionPoints, nil, server.URL+"/ca.der")
+
+	revoked, ok := isRevokedByCRL(cert, now)
+	require.False(t, revoked)
+	require.False(t, ok, "a check that runs out of fetches leaves the status unknown")
+	require.LessOrEqual(t, atomic.LoadInt64(&total), int64(maxRevocationFetches), "the certificate's fetch budget bounded the requests")
+	require.Equal(t, int64(1), atomic.LoadInt64(&issuerFetches), "the issuer is fetched once, not once per distribution point")
+}
+
+// A responder that answers properly still decides the result.
+func TestIsTLSRevokedReportsOCSPStatus(t *testing.T) {
+	for _, testCase := range []struct {
+		name   string
+		status int
+		want   bool
+	}{
+		{name: "good", status: ocsp.Good, want: false},
+		{name: "revoked", status: ocsp.Revoked, want: true},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			now := time.Now()
+			caDER, ca, caKey := testCA(t, now)
+			var responderURL string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/ca.der" {
+					_, _ = w.Write(caDER)
+					return
+				}
+				response, err := ocsp.CreateResponse(ca, ca, ocsp.Response{
+					Status:       testCase.status,
+					SerialNumber: big.NewInt(7),
+					ThisUpdate:   now.Add(-time.Minute),
+					NextUpdate:   now.Add(time.Hour),
+				}, caKey)
+				require.NoError(t, err)
+				_, _ = w.Write(response)
+			}))
+			defer server.Close()
+			responderURL = server.URL + "/ocsp"
+
+			cert := testLeaf(t, ca, caKey, now, nil, []string{responderURL}, server.URL+"/ca.der")
+			require.Equal(t, testCase.want, IsTLSRevoked(&Options{Revoked: true}, cert))
+		})
+	}
+}
+
+// An OCSP request is a request the certificate chose too, so it leaves the way
+// the scan leaves.
+func TestOCSPFetchUsesTheScanDialer(t *testing.T) {
+	now := time.Now()
+	caDER, ca, caKey := testCA(t, now)
+	response, err := ocsp.CreateResponse(ca, ca, ocsp.Response{
+		Status:       ocsp.Good,
+		SerialNumber: big.NewInt(7),
+		ThisUpdate:   now.Add(-time.Minute),
+		NextUpdate:   now.Add(time.Hour),
+	}, caKey)
+	require.NoError(t, err)
+
+	socks := newSocksProxy(t)
+	socks.serveBody = func(r *http.Request) (int, []byte) {
+		if r.URL.Path == "/ca.der" {
+			return http.StatusOK, caDER
+		}
+		return http.StatusOK, response
+	}
+	proxyDialer, err := proxy.SOCKS5("tcp", socks.listener.Addr().String(), nil, proxy.Direct)
+	require.NoError(t, err)
+	dialerOptions := fastdialer.DefaultOptions
+	dialerOptions.ProxyDialer = &proxyDialer
+	dialerOptions.DialerTimeout = 5 * time.Second
+	dialer, err := fastdialer.NewDialer(dialerOptions)
+	require.NoError(t, err)
+	defer dialer.Close()
+
+	SetRevocationDialer(dialer)
+	defer SetRevocationDialer(nil)
+
+	cert := testLeaf(t, ca, caKey, now, nil, []string{"http://192.0.2.1/ocsp"}, "http://192.0.2.1/ca.der")
+	require.False(t, IsTLSRevoked(&Options{Revoked: true}, cert))
+
+	seen := socks.requests()
+	require.Contains(t, seen, "192.0.2.1", "the proxy was asked to reach the certificate's host")
+	require.Contains(t, seen, "GET /ca.der", "the proxy carried the issuer fetch")
+	var carriedResponder int
+	for _, request := range seen {
+		if strings.HasPrefix(request, "GET /") && request != "GET /ca.der" {
+			carriedResponder++
+		}
+	}
+	require.Equal(t, 1, carriedResponder, "the proxy carried the OCSP request")
+}

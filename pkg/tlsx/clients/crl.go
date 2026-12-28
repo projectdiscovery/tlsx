@@ -3,15 +3,12 @@ package clients
 import (
 	"container/list"
 	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"io"
 	"net/http"
 	"net/url"
 	"sync"
 	"time"
-
-	"github.com/cloudflare/cfssl/revoke"
 )
 
 // maxCachedCRLEntries bounds the revoked serials and per-CRL entries kept
@@ -100,9 +97,9 @@ func (c *crlCache) remove(element *list.Element) {
 
 // fetch loads a CRL after a cache miss. Concurrent misses for the same URL
 // share one download and parse.
-func (c *crlCache) fetch(cert *x509.Certificate, url string, now time.Time) (*cachedCRL, error) {
+func (c *crlCache) fetch(check *revocationCheck, url string) (*cachedCRL, error) {
 	c.mu.Lock()
-	if crl := c.getLocked(url, now); crl != nil {
+	if crl := c.getLocked(url, check.now); crl != nil {
 		c.mu.Unlock()
 		return crl, nil
 	}
@@ -115,8 +112,8 @@ func (c *crlCache) fetch(cert *x509.Certificate, url string, now time.Time) (*ca
 	c.inflight[url] = call
 	c.mu.Unlock()
 
-	crl, err := fetchCRL(cert, url)
-	if err == nil && now.Before(crl.nextUpdate) {
+	crl, err := fetchCRL(check, url)
+	if err == nil && check.now.Before(crl.nextUpdate) {
 		c.put(crl)
 	}
 
@@ -132,15 +129,22 @@ func (c *crlCache) fetch(cert *x509.Certificate, url string, now time.Time) (*ca
 // way cfssl does: LDAP URLs are skipped, and a CRL that cannot be fetched or
 // whose signature does not verify against the issuer leaves the status unknown.
 func isRevokedByCRL(cert *x509.Certificate, now time.Time) (revoked, ok bool) {
-	serial := cert.SerialNumber.Text(16)
-	for _, distributionPoint := range cert.CRLDistributionPoints {
+	return newRevocationCheck(cert, now).crl()
+}
+
+// crl checks the certificate against each of its CRL distribution points, the
+// way cfssl does: LDAP URLs are skipped, and a CRL that cannot be fetched or
+// whose signature does not verify against the issuer leaves the status unknown.
+func (c *revocationCheck) crl() (revoked, ok bool) {
+	serial := c.cert.SerialNumber.Text(16)
+	for _, distributionPoint := range c.cert.CRLDistributionPoints {
 		if u, err := url.Parse(distributionPoint); err == nil && u.Scheme == "ldap" {
 			continue
 		}
-		crl := crls.get(distributionPoint, now)
+		crl := crls.get(distributionPoint, c.now)
 		if crl == nil {
 			var err error
-			if crl, err = crls.fetch(cert, distributionPoint, now); err != nil {
+			if crl, err = crls.fetch(c, distributionPoint); err != nil {
 				return false, false
 			}
 		}
@@ -151,8 +155,8 @@ func isRevokedByCRL(cert *x509.Certificate, now time.Time) (revoked, ok bool) {
 	return false, true
 }
 
-func fetchCRL(cert *x509.Certificate, distributionPoint string) (*cachedCRL, error) {
-	body, err := httpGet(distributionPoint)
+func fetchCRL(check *revocationCheck, distributionPoint string) (*cachedCRL, error) {
+	body, err := check.get(distributionPoint)
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +167,7 @@ func fetchCRL(cert *x509.Certificate, distributionPoint string) (*cachedCRL, err
 	if err != nil {
 		return nil, err
 	}
-	if issuer := fetchIssuer(cert); issuer != nil {
+	if issuer := check.issuerFor(); issuer != nil {
 		if err := issuer.CheckCRLSignature(certList); err != nil { //nolint:staticcheck
 			return nil, err
 		}
@@ -176,25 +180,8 @@ func fetchCRL(cert *x509.Certificate, distributionPoint string) (*cachedCRL, err
 	return crl, nil
 }
 
-// fetchIssuer returns the first issuer certificate that can be fetched, or nil.
-func fetchIssuer(cert *x509.Certificate) *x509.Certificate {
-	for _, issuerURL := range cert.IssuingCertificateURL {
-		body, err := httpGet(issuerURL)
-		if err != nil {
-			continue
-		}
-		if block, _ := pem.Decode(body); block != nil {
-			body = block.Bytes
-		}
-		if issuer, err := x509.ParseCertificate(body); err == nil {
-			return issuer
-		}
-	}
-	return nil
-}
-
 func httpGet(target string) ([]byte, error) {
-	resp, err := revoke.HTTPClient.Get(target)
+	resp, err := revocationHTTPClient.Get(target)
 	if err != nil {
 		return nil, err
 	}

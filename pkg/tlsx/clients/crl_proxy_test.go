@@ -3,6 +3,7 @@ package clients
 import (
 	"bufio"
 	"crypto/x509"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -23,6 +24,9 @@ type socksProxy struct {
 	mu       sync.Mutex
 	seen     []string
 	accepted int
+	// serveBody answers the request that follows the tunnel; a proxy without it
+	// answers 404 so the fetch fails.
+	serveBody func(*http.Request) (int, []byte)
 }
 
 func newSocksProxy(t *testing.T) *socksProxy {
@@ -112,7 +116,12 @@ func (p *socksProxy) handle(conn net.Conn) {
 	p.mu.Lock()
 	p.seen = append(p.seen, req.Method+" "+req.URL.String())
 	p.mu.Unlock()
-	_, _ = conn.Write([]byte("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"))
+	status, body := http.StatusNotFound, []byte(nil)
+	if p.serveBody != nil {
+		status, body = p.serveBody(req)
+	}
+	_, _ = conn.Write([]byte(fmt.Sprintf("HTTP/1.1 %d %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", status, http.StatusText(status), len(body))))
+	_, _ = conn.Write(body)
 }
 
 func (p *socksProxy) requests() []string {

@@ -16,8 +16,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/cloudflare/cfssl/log"
-	"github.com/cloudflare/cfssl/revoke"
 	"github.com/logrusorgru/aurora"
 	zasn1 "github.com/zmap/zcrypto/encoding/asn1"
 	zpkix "github.com/zmap/zcrypto/x509/pkix"
@@ -27,7 +25,6 @@ import (
 	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/goflags"
 	"github.com/projectdiscovery/gologger"
-	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/projectdiscovery/tlsx/assets"
 	stringsutil "github.com/projectdiscovery/utils/strings"
 	ztls "github.com/zmap/zcrypto/tls"
@@ -506,24 +503,15 @@ func IsTLSRevoked(options *Options, cert *x509.Certificate) bool {
 	if !options.Revoked || cert == nil {
 		return options.HardFail
 	}
-	now := time.Now()
-	revoked, ok := isRevokedByCRL(cert, now)
+	check := newRevocationCheck(cert, time.Now())
+	revoked, ok := check.crl()
 	if !ok {
 		return options.HardFail
 	}
 	if revoked {
 		return true
 	}
-	// cfssl checks OCSP only: without distribution points it fetches no CRL,
-	// so it adds nothing to its CRL cache, which is never pruned. It also
-	// reports every certificate outside its validity period as revoked without
-	// checking. Validity is reported separately, so give it a copy that is
-	// always within its validity period.
-	current := *cert
-	current.NotBefore, current.NotAfter = now.Add(-time.Hour), now.Add(time.Hour)
-	current.CRLDistributionPoints = nil
-
-	revoked, ok = revoke.VerifyCertificate(&current)
+	revoked, ok = check.ocsp()
 	if !ok {
 		return options.HardFail
 	}
@@ -706,10 +694,6 @@ func revocationTransport() *http.Transport {
 	}
 }
 
-func init() {
-	// assign default values to cfssl
-	log.Level = log.LevelError
-	revoke.HTTPClient = retryablehttp.DefaultClient()
-	revoke.HTTPClient.Timeout = revocationTimeout
-	revoke.HTTPClient.Transport = revocationTransport()
-}
+// revocationHTTPClient fetches the URLs a certificate names: through the scan's
+// dialer, with one bound on the whole exchange.
+var revocationHTTPClient = &http.Client{Timeout: revocationTimeout, Transport: revocationTransport()}
