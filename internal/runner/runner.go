@@ -303,6 +303,16 @@ func (r *Runner) Execute() error {
 	return nil
 }
 
+// ctLogsDialContext returns the dialer the CT log fetches use: the scan's
+// dialer when -proxy is set, nil otherwise so the fetches keep the standard
+// transport, its environment proxy and the system resolver.
+func (r *Runner) ctLogsDialContext() func(ctx context.Context, network, address string) (net.Conn, error) {
+	if r.fastDialer == nil || r.options.Proxy == "" {
+		return nil
+	}
+	return r.fastDialer.Dial
+}
+
 // executeCTLogsMode executes CT logs streaming mode
 func (r *Runner) executeCTLogsMode() error {
 	gologger.Info().Msg("Starting Certificate Transparency logs streaming mode…")
@@ -314,8 +324,8 @@ func (r *Runner) executeCTLogsMode() error {
 	svcOpts = append(svcOpts, ctlogs.WithVerbose(r.options.Verbose))
 	// the log list and every log fetch leave through the dialer the scan was
 	// started with, so -proxy covers this mode too
-	if r.fastDialer != nil {
-		svcOpts = append(svcOpts, ctlogs.WithDialContext(r.fastDialer.Dial))
+	if dial := r.ctLogsDialContext(); dial != nil {
+		svcOpts = append(svcOpts, ctlogs.WithDialContext(dial))
 	}
 	if r.options.Cert {
 		svcOpts = append(svcOpts, ctlogs.WithCert(true))
