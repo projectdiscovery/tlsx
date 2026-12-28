@@ -113,6 +113,42 @@ func TestFetchNewEntriesShortPage(t *testing.T) {
 	}
 }
 
+// A busy log grows by more than one page between two polls. One poll has to
+// read all of it, otherwise the stream falls further behind with every poll.
+func TestFetchNewEntriesReachesTreeSize(t *testing.T) {
+	const treeSize, pageSize = 1000, 256
+	srv := newShortPageLog(t, generateCertDER(t, "example.com"), treeSize, pageSize)
+	client, err := NewCTLogClient(CTLogInfo{URL: srv.URL, Description: "busy log"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var indices []uint64
+	svc := &CTLogsService{
+		deduper: boom.NewInverseBloomFilter(100),
+		ctx:     context.Background(),
+	}
+	svc.options.Callback = func(meta EntryMeta, _ []byte, _ bool) {
+		indices = append(indices, meta.Index)
+	}
+	source := &CTLogSource{Client: client, WindowSize: 300}
+
+	if err := svc.fetchNewEntries(source); err != nil {
+		t.Fatal(err)
+	}
+	if source.LastSize != treeSize {
+		t.Errorf("LastSize = %d after one poll, want %d", source.LastSize, treeSize)
+	}
+	if len(indices) != treeSize {
+		t.Fatalf("delivered %d entries, want %d", len(indices), treeSize)
+	}
+	for i, index := range indices {
+		if index != uint64(i) {
+			t.Fatalf("entry %d has index %d, want every entry once and in order", i, index)
+		}
+	}
+}
+
 func TestGetEntriesStopsBackoffOnCancel(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "boom", http.StatusInternalServerError)
