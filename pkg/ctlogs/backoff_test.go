@@ -39,3 +39,13 @@ func TestBackoffReset(t *testing.T) {
         t.Fatalf("duration after reset unexpected: %v", d)
     }
 }
+func TestBackoffZeroValueAndTinyDuration(t *testing.T) {
+	var z Backoff
+	if d := z.Next(); d <= 0 || d > 60*time.Second {
+		t.Fatalf("zero-value Backoff.Next() = %v, want in (0, 60s]", d)
+	}
+	tiny := NewBackoff(1, 1)
+	if d := tiny.Next(); d != 1 {
+		t.Fatalf("NewBackoff(1,1).Next() = %v, want 1ns without panicking", d)
+	}
+}

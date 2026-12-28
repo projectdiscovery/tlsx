@@ -113,7 +113,7 @@ func TestClientCertRequired(t *testing.T) {
 			host := parsedUrl.Hostname()
 			resp, err := client.ConnectWithOptions(host, host, parsedUrl.Port(), connectOpts)
 			if err != nil {
-				t.Skipf("client ConnectWithOptions call failed (environment-dependent): %s", err)
+				t.Fatalf("client ConnectWithOptions call failed: %s", err)
 			}
 
 			actualResult := resp.ClientCertRequired
@@ -127,6 +127,42 @@ func TestClientCertRequired(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A server that requires a client certificate has already chosen the cipher and
+// the group when it refuses the handshake, so both must be enumerated.
+func TestEnumerateClientCertRequired(t *testing.T) {
+	log.SetOutput(io.Discard) // discard logs
+
+	server := httptest.NewUnstartedServer(http.NotFoundHandler())
+	server.TLS = &ctls.Config{
+		ClientAuth:       ctls.RequireAnyClientCert,
+		MaxVersion:       ctls.VersionTLS12,
+		CipherSuites:     []uint16{ctls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256},
+		CurvePreferences: []ctls.CurveID{ctls.CurveP256},
+	}
+	server.StartTLS()
+	defer server.Close()
+	host, port, err := net.SplitHostPort(server.Listener.Addr().String())
+	require.NoError(t, err)
+
+	dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+	require.NoError(t, err)
+	defer dialer.Close()
+	client, err := tls.New(&clients.Options{Fastdialer: dialer, Timeout: 5, CipherConcurrency: 4})
+	require.NoError(t, err)
+
+	ciphers, err := client.EnumerateCiphers(host, host, port, clients.ConnectOptions{
+		VersionTLS:  "tls12",
+		EnumMode:    clients.Cipher,
+		CipherLevel: []clients.CipherSecLevel{clients.All},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"}, ciphers)
+
+	groups, err := client.EnumerateGroups(host, host, port, clients.ConnectOptions{})
+	require.NoError(t, err)
+	require.Equal(t, []string{"CurveP256"}, groups)
 }
 
 func boolPtr(v bool) *bool {

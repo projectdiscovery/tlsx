@@ -235,9 +235,6 @@ func TestClientCertRequired(t *testing.T) {
 
 			actualResult := isClientCertRequired(result.Stderr)
 			if actualResult != tc.expectedResult {
-				if tc.expectedResult && strings.Contains(result.Stderr, "handshake failure") {
-					t.Skipf("openssl got generic handshake failure instead of specific cert alert (environment-dependent)")
-				}
 				t.Errorf("expected isClientCertRequired = %t but received %t\nstderr: %s", tc.expectedResult, actualResult, result.Stderr)
 			}
 		})
@@ -251,6 +248,19 @@ func TestNewRejectsProxy(t *testing.T) {
 	client, err := New(&clients.Options{Proxy: "socks5://127.0.0.1:1080"})
 	require.Nil(t, client)
 	require.ErrorIs(t, err, ErrProxyNotSupported)
+}
+
+func TestNewRejectsALPN(t *testing.T) {
+	if !IsAvailable() {
+		t.Skip("openssl binary not available")
+	}
+	client, err := New(&clients.Options{ALPN: []string{"h2"}})
+	require.Nil(t, client)
+	require.ErrorIs(t, err, ErrALPNNotSupported)
+
+	client, err = New(&clients.Options{})
+	require.NoError(t, err)
+	require.NotNil(t, client)
 }
 
 func TestGetOpenSSLOptsCiphers(t *testing.T) {
