@@ -37,6 +37,61 @@ func Test_InputDomain_processInputItem(t *testing.T) {
 	require.ElementsMatch(t, expected, got, "could not get correct taskInputs")
 }
 
+func Test_InputPathAndSpaces_processInputItem(t *testing.T) {
+	options := &clients.Options{
+		Ports: []string{"443"},
+	}
+	runner := &Runner{options: options}
+
+	tests := []struct {
+		input    string
+		expected taskInput
+	}{
+		{input: "example.com/", expected: taskInput{host: "example.com", port: "443"}},
+		{input: "example.com/login", expected: taskInput{host: "example.com", port: "443"}},
+		{input: "example.com?a=1", expected: taskInput{host: "example.com", port: "443"}},
+		{input: "example.com#frag", expected: taskInput{host: "example.com", port: "443"}},
+		{input: " example.com ", expected: taskInput{host: "example.com", port: "443"}},
+		{input: "example.com:8443/path", expected: taskInput{host: "example.com", port: "8443"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			inputs := make(chan taskInput)
+			go func() {
+				runner.processInputItem(tt.input, inputs)
+				defer close(inputs)
+			}()
+			var got []taskInput
+			for task := range inputs {
+				got = append(got, task)
+			}
+			require.ElementsMatch(t, []taskInput{tt.expected}, got)
+		})
+	}
+}
+
+func Test_InputMalformed_processInputItemSkips(t *testing.T) {
+	options := &clients.Options{
+		Ports: []string{"443"},
+	}
+	runner := &Runner{options: options}
+
+	for _, input := range []string{"http://", "http://[bad"} {
+		t.Run(input, func(t *testing.T) {
+			inputs := make(chan taskInput)
+			go func() {
+				runner.processInputItem(input, inputs)
+				defer close(inputs)
+			}()
+			var got []taskInput
+			for task := range inputs {
+				got = append(got, task)
+			}
+			require.Empty(t, got, "malformed input must not queue a task")
+		})
+	}
+}
+
 func Test_InputForMultipleIps_processInputItem(t *testing.T) {
 	options := &clients.Options{
 		Ports:      []string{"443"},

@@ -510,6 +510,10 @@ func (r *Runner) resolveFQDN(target string) ([]string, error) {
 
 // processInputItem processes a single input item
 func (r *Runner) processInputItem(input string, inputs chan taskInput) {
+	input = strings.TrimSpace(input)
+	if input == "" {
+		return
+	}
 	// AS Input
 	if asn.IsASN(input) {
 		r.processInputASN(input, inputs)
@@ -521,11 +525,19 @@ func (r *Runner) processInputItem(input string, inputs chan taskInput) {
 		return
 	}
 	if r.options.ScanAllIPs || len(r.options.IPVersion) > 0 {
+		if host, _ := r.getHostPortFromInput(input); host == "" {
+			gologger.Warning().Msgf("Skipping invalid input %q: no host", input)
+			return
+		}
 		r.processInputForMultipleIPs(input, inputs)
 		return
 	}
 	// Normal input
 	host, customPort := r.getHostPortFromInput(input)
+	if host == "" {
+		gologger.Warning().Msgf("Skipping invalid input %q: no host", input)
+		return
+	}
 	if customPort == "" {
 		for _, port := range r.options.Ports {
 			r.processInputItemWithSni(taskInput{host: host, port: port}, inputs)
@@ -550,15 +562,22 @@ func (r *Runner) processInputItemWithSni(task taskInput, inputs chan taskInput) 
 // If no ports are found, port field is left blank and user specified ports
 // are used.
 func (r *Runner) getHostPortFromInput(input string) (string, string) {
-	host := input
-
-	if strings.Contains(input, "://") {
-		if parsed, err := url.Parse(input); err != nil {
-			return "", ""
-		} else {
-			host = parsed.Host
-		}
+	input = strings.TrimSpace(input)
+	if input == "" {
+		return "", ""
 	}
+	if iputil.IsIPv6(input) {
+		return input, ""
+	}
+	if !strings.Contains(input, "://") {
+		input = "https://" + input
+	}
+
+	parsed, err := url.Parse(input)
+	if err != nil || parsed.Host == "" {
+		return "", ""
+	}
+	host := parsed.Host
 	if strings.Contains(host, ":") {
 		if host, port, err := net.SplitHostPort(host); err == nil {
 			return host, port
