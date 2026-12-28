@@ -207,3 +207,23 @@ func TestStandardWriterDedupesDomainsAcrossConcurrentWrites(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
 	require.Len(t, lines, len(domains))
 }
+
+// The certificates of a CT log never end, so their hostnames must not be kept
+// in the map that a scan uses.
+func TestStandardWriterDedupesCTLogDomainsWithFixedSize(t *testing.T) {
+	globalDedupe.Clear()
+	t.Cleanup(func() { globalDedupe.Clear() })
+
+	outPath := filepath.Join(t.TempDir(), "out.txt")
+	writer, err := New(&clients.Options{CTLogs: true, DisplayDns: true, OutputFile: outPath})
+	require.NoError(t, err)
+	for _, domains := range [][]string{{"example.com", "www.example.com"}, {"example.com", "new.example.com"}} {
+		require.NoError(t, writer.Write(&clients.Response{CertificateResponse: &clients.CertificateResponse{Domains: domains}}))
+	}
+	require.NoError(t, writer.Close())
+
+	data, err := os.ReadFile(outPath)
+	require.NoError(t, err)
+	require.Equal(t, "example.com\nwww.example.com\nnew.example.com\n", string(data))
+	require.True(t, globalDedupe.IsEmpty(), "the hostnames are not kept in the map")
+}
