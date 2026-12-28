@@ -1,0 +1,116 @@
+package clients
+
+import (
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"math/big"
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"github.com/stretchr/testify/require"
+)
+
+func longName(components int, value string) string {
+	parts := make([]string, 0, components)
+	for i := 0; i < components; i++ {
+		parts = append(parts, "O="+value)
+	}
+	return strings.Join(parts, ", ")
+}
+
+func manyValues(count int, value string) []string {
+	values := make([]string, 0, count)
+	for i := 0; i < count; i++ {
+		values = append(values, value)
+	}
+	return values
+}
+
+// A subject can carry thousands of components inside the 256 KiB a handshake
+// allows, and the name is printed for the host.
+func TestBoundNameKeepsTheFirstComponents(t *testing.T) {
+	name := longName(400, "organisation")
+	kept, total := BoundName(name)
+
+	require.Equal(t, utf8.RuneCountInString(name), total, "the name the certificate carried is reported")
+	require.LessOrEqual(t, utf8.RuneCountInString(kept), MaxNameLength)
+	require.True(t, strings.HasSuffix(kept, "O=organisation,"), "the cut falls on a component boundary, not mid value")
+	require.NotContains(t, kept, "organisationO=", "no component is cut in half")
+}
+
+func TestBoundNameKeepsAShortNameWhole(t *testing.T) {
+	name := "CN=example.com, O=Example, C=US"
+	kept, total := BoundName(name)
+	require.Equal(t, name, kept)
+	require.Equal(t, utf8.RuneCountInString(name), total)
+}
+
+// A value can carry an escaped comma; cutting right after the backslash leaves
+// a rendered name that ends in a broken escape.
+func TestBoundNameLeavesNoDanglingEscape(t *testing.T) {
+	name := "CN=" + strings.Repeat("a", 509) + `\,rest`
+	kept, total := BoundName(name)
+	require.Greater(t, total, utf8.RuneCountInString(kept))
+	require.False(t, strings.HasSuffix(kept, `\`), "the kept name does not end in the escape of a character it dropped")
+}
+
+func TestBoundNameListKeepsTheFirstValues(t *testing.T) {
+	values := manyValues(20, "Example Inc")
+	kept, total := BoundNameList(values)
+	require.Equal(t, 20, total)
+	require.Len(t, kept, MaxNameListLength)
+	require.Equal(t, values[:MaxNameListLength], kept)
+}
+
+// Every converter calls this one helper, so the names it bounds are the names
+// all three backends record.
+func TestBoundCertificateNamesBoundsEveryName(t *testing.T) {
+	names := &CertificateNames{
+		SubjectDN:  longName(400, "subject"),
+		IssuerDN:   longName(400, "issuer"),
+		SubjectCN:  strings.Repeat("s", 4000),
+		IssuerCN:   strings.Repeat("i", 4000),
+		SubjectOrg: manyValues(20, "Subject Org"),
+		IssuerOrg:  manyValues(20, "Issuer Org"),
+		Emails:     manyValues(20, "person@example.com"),
+	}
+	BoundCertificateNames("host.example.com", names)
+
+	for field, value := range map[string]string{
+		"subject name":        names.SubjectDN,
+		"issuer name":         names.IssuerDN,
+		"subject common name": names.SubjectCN,
+		"issuer common name":  names.IssuerCN,
+	} {
+		require.LessOrEqual(t, utf8.RuneCountInString(value), MaxNameLength, "%s is bounded", field)
+	}
+	require.Len(t, names.SubjectOrg, MaxNameListLength)
+	require.Len(t, names.IssuerOrg, MaxNameListLength)
+	require.Len(t, names.Emails, MaxNameListLength)
+}
+
+func TestConvertx509toResponseBoundsNames(t *testing.T) {
+	cert := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject: pkix.Name{
+			CommonName:   strings.Repeat("s", 4000),
+			Organization: manyValues(20, "Subject Org"),
+		},
+		Issuer: pkix.Name{
+			CommonName:   strings.Repeat("i", 4000),
+			Organization: manyValues(20, "Issuer Org"),
+		},
+		EmailAddresses: manyValues(20, "person@example.com"),
+		DNSNames:       []string{"host.example.com"},
+	}
+	response := Convertx509toResponse(&Options{}, "host.example.com", cert, false)
+
+	require.LessOrEqual(t, utf8.RuneCountInString(response.SubjectCN), MaxNameLength)
+	require.LessOrEqual(t, utf8.RuneCountInString(response.IssuerCN), MaxNameLength)
+	require.LessOrEqual(t, utf8.RuneCountInString(response.SubjectDN), MaxNameLength)
+	require.LessOrEqual(t, utf8.RuneCountInString(response.IssuerDN), MaxNameLength)
+	require.Len(t, response.SubjectOrg, MaxNameListLength)
+	require.Len(t, response.IssuerOrg, MaxNameListLength)
+	require.Len(t, response.Emails, MaxNameListLength)
+}

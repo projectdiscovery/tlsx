@@ -50,9 +50,19 @@ func ConvertCertificateToResponse(options *clients.Options, hostname string, cer
 	subjectAN := make([]string, 0, len(cert.DNSNames)+len(cert.IPAddresses))
 	subjectAN = append(subjectAN, cert.DNSNames...)
 	subjectAN = append(subjectAN, clients.IPAddressesToStrings(cert.IPAddresses)...)
+	names := &clients.CertificateNames{
+		SubjectDN:  cert.Subject.String(),
+		IssuerDN:   cert.Issuer.String(),
+		SubjectCN:  cert.Subject.CommonName,
+		IssuerCN:   cert.Issuer.CommonName,
+		SubjectOrg: cert.Subject.Organization,
+		IssuerOrg:  cert.Issuer.Organization,
+		Emails:     cert.EmailAddresses,
+	}
+	clients.BoundCertificateNames(hostname, names)
 	response := &clients.CertificateResponse{
 		SubjectAN:          subjectAN,
-		Emails:             cert.EmailAddresses,
+		Emails:             names.Emails,
 		NotBefore:          cert.NotBefore,
 		NotAfter:           cert.NotAfter,
 		Expired:            clients.IsExpired(cert.NotAfter),
@@ -60,13 +70,13 @@ func ConvertCertificateToResponse(options *clients.Options, hostname string, cer
 		MisMatched:         clients.IsMisMatchedCert(hostname, append(clients.IPAddressesToStrings(cert.IPAddresses), append(cert.DNSNames, cert.Subject.CommonName)...)),
 		Revoked:            clients.IsZTLSRevoked(options, cert),
 		WildCardCert:       clients.IsWildCardCert(append(cert.DNSNames, cert.Subject.CommonName)),
-		IssuerDN:           cert.Issuer.String(),
-		IssuerCN:           cert.Issuer.CommonName,
-		IssuerOrg:          cert.Issuer.Organization,
+		IssuerDN:           names.IssuerDN,
+		IssuerCN:           names.IssuerCN,
+		IssuerOrg:          names.IssuerOrg,
 		SignatureAlgorithm: signatureAlgorithm,
-		SubjectDN:          cert.Subject.String(),
-		SubjectCN:          cert.Subject.CommonName,
-		SubjectOrg:         cert.Subject.Organization,
+		SubjectDN:          names.SubjectDN,
+		SubjectCN:          names.SubjectCN,
+		SubjectOrg:         names.SubjectOrg,
 		FingerprintHash: clients.CertificateResponseFingerprintHash{
 			MD5:    clients.MD5Fingerprint(cert.Raw),
 			SHA1:   clients.SHA1Fingerprint(cert.Raw),

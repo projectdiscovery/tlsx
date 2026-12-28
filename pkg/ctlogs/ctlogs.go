@@ -454,16 +454,26 @@ func ConvertCertificateToResponseWithMeta(cert *x509.Certificate, sourceName str
 	if signatureAlgorithm == "" {
 		signatureAlgorithm = cert.SignatureAlgorithm.String()
 	}
+	names := &clients.CertificateNames{
+		SubjectDN:  cert.Subject.String(),
+		IssuerDN:   cert.Issuer.String(),
+		SubjectCN:  cert.Subject.CommonName,
+		IssuerCN:   cert.Issuer.CommonName,
+		SubjectOrg: cert.Subject.Organization,
+		IssuerOrg:  cert.Issuer.Organization,
+		Emails:     cert.EmailAddresses,
+	}
+	clients.BoundCertificateNames(host, names)
 	certResp := &clients.CertificateResponse{
 		NotBefore:          cert.NotBefore,
 		NotAfter:           cert.NotAfter,
 		SignatureAlgorithm: signatureAlgorithm,
-		SubjectDN:          cert.Subject.String(),
-		SubjectCN:          cert.Subject.CommonName,
+		SubjectDN:          names.SubjectDN,
+		SubjectCN:          names.SubjectCN,
 		SubjectAN:          subjectAN,
 		Serial:             cert.SerialNumber.String(),
-		IssuerDN:           cert.Issuer.String(),
-		IssuerCN:           cert.Issuer.CommonName,
+		IssuerDN:           names.IssuerDN,
+		IssuerCN:           names.IssuerCN,
 		Expired:            cert.NotAfter.Before(now),
 		SelfSigned:         clients.IsSelfSigned(cert.AuthorityKeyId, cert.SubjectKeyId, cert.DNSNames),
 		WildCardCert:       clients.IsWildCardCert(cert.DNSNames),
@@ -472,12 +482,13 @@ func ConvertCertificateToResponseWithMeta(cert *x509.Certificate, sourceName str
 	}
 
 	// Add organization information
-	if len(cert.Subject.Organization) > 0 {
-		certResp.SubjectOrg = cert.Subject.Organization
+	if len(names.SubjectOrg) > 0 {
+		certResp.SubjectOrg = names.SubjectOrg
 	}
-	if len(cert.Issuer.Organization) > 0 {
-		certResp.IssuerOrg = cert.Issuer.Organization
+	if len(names.IssuerOrg) > 0 {
+		certResp.IssuerOrg = names.IssuerOrg
 	}
+	certResp.Emails = names.Emails
 
 	// Add fingerprint hashes
 	certResp.FingerprintHash = clients.CertificateResponseFingerprintHash{

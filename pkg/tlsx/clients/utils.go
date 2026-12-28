@@ -27,9 +27,19 @@ func Convertx509toResponse(options *Options, hostname string, cert *x509.Certifi
 	subjectAN := make([]string, 0, len(cert.DNSNames)+len(cert.IPAddresses))
 	subjectAN = append(subjectAN, cert.DNSNames...)
 	subjectAN = append(subjectAN, IPAddressesToStrings(cert.IPAddresses)...)
+	names := &CertificateNames{
+		SubjectDN:  ParseASN1DNSequenceWithZpkixOrDefault(cert.RawSubject, cert.Subject.String()),
+		IssuerDN:   ParseASN1DNSequenceWithZpkixOrDefault(cert.RawIssuer, cert.Issuer.String()),
+		SubjectCN:  cert.Subject.CommonName,
+		IssuerCN:   cert.Issuer.CommonName,
+		SubjectOrg: cert.Subject.Organization,
+		IssuerOrg:  cert.Issuer.Organization,
+		Emails:     cert.EmailAddresses,
+	}
+	BoundCertificateNames(hostname, names)
 	response := &CertificateResponse{
 		SubjectAN:          subjectAN,
-		Emails:             cert.EmailAddresses,
+		Emails:             names.Emails,
 		NotBefore:          cert.NotBefore,
 		NotAfter:           cert.NotAfter,
 		Expired:            IsExpired(cert.NotAfter),
@@ -37,11 +47,11 @@ func Convertx509toResponse(options *Options, hostname string, cert *x509.Certifi
 		MisMatched:         IsMisMatchedCert(hostname, append(IPAddressesToStrings(cert.IPAddresses), domainNames...)),
 		Revoked:            IsTLSRevoked(options, cert),
 		WildCardCert:       IsWildCardCert(domainNames),
-		IssuerCN:           cert.Issuer.CommonName,
-		IssuerOrg:          cert.Issuer.Organization,
+		IssuerCN:           names.IssuerCN,
+		IssuerOrg:          names.IssuerOrg,
 		SignatureAlgorithm: signatureAlgorithmName(cert),
-		SubjectCN:          cert.Subject.CommonName,
-		SubjectOrg:         cert.Subject.Organization,
+		SubjectCN:          names.SubjectCN,
+		SubjectOrg:         names.SubjectOrg,
 		FingerprintHash: CertificateResponseFingerprintHash{
 			MD5:    MD5Fingerprint(cert.Raw),
 			SHA1:   SHA1Fingerprint(cert.Raw),
@@ -51,8 +61,8 @@ func Convertx509toResponse(options *Options, hostname string, cert *x509.Certifi
 		PublicKeyAlgorithm: AlgorithmName(cert.PublicKeyAlgorithm),
 		PublicKeyBits:      PublicKeyBits(cert.PublicKey),
 	}
-	response.IssuerDN = ParseASN1DNSequenceWithZpkixOrDefault(cert.RawIssuer, cert.Issuer.String())
-	response.SubjectDN = ParseASN1DNSequenceWithZpkixOrDefault(cert.RawSubject, cert.Subject.String())
+	response.IssuerDN = names.IssuerDN
+	response.SubjectDN = names.SubjectDN
 	if showcert {
 		response.Certificate = PemEncode(cert.Raw)
 	}
