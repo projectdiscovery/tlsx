@@ -359,8 +359,6 @@ func (w *StandardWriter) formatStandard(output *clients.Response) ([]byte, error
 	return outputdata, nil
 }
 
-// uniqueNormalizeCertNames removes *. wildcards from cert alternative
-// names and uniques them returning a final list.
 // sanitizeOutputText returns value as a single line that cannot end the line it
 // is printed on or drive the terminal. Certificate fields and server-advertised
 // values come from the target, so a newline or an escape sequence in one of them
@@ -388,6 +386,8 @@ func sanitizeOutputText(value string) string {
 	return builder.String()
 }
 
+// uniqueNormalizeCertNames removes *. wildcards from cert alternative
+// names and uniques them returning a final list.
 func uniqueNormalizeCertNames(names []string) []string {
 	unique := make(map[string]struct{})
 	for _, value := range names {
