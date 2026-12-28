@@ -13,8 +13,10 @@ func setupFakeBinary(t *testing.T, script string) string {
 		t.Skip("shell script based fake binary")
 	}
 	t.Setenv("OPENSSL_CONF", "")
-	origPath, origConf, origLibre, origTag := BinaryPath, OPENSSL_CONF, IsLibreSSL, PkgTag
-	t.Cleanup(func() { BinaryPath, OPENSSL_CONF, IsLibreSSL, PkgTag = origPath, origConf, origLibre, origTag })
+	origPath, origConf, origLibre, origTag, origTrace := BinaryPath, OPENSSL_CONF, IsLibreSSL, PkgTag, traceSupported
+	t.Cleanup(func() {
+		BinaryPath, OPENSSL_CONF, IsLibreSSL, PkgTag, traceSupported = origPath, origConf, origLibre, origTag, origTrace
+	})
 	bin := filepath.Join(t.TempDir(), "openssl")
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"+script), 0700); err != nil {
 		t.Fatal(err)

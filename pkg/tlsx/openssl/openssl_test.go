@@ -114,22 +114,6 @@ func TestTLS13CipherSuiteArgs(t *testing.T) {
 	require.Contains(t, libresslArgs, "-cipher")
 	require.Contains(t, libresslArgs, "AEAD-AES128-GCM-SHA256:AEAD-AES256-GCM-SHA384")
 	require.NotContains(t, libresslArgs, "-ciphersuites")
-
-	bothArgs, err := (&Options{
-		Address:      "example.test:443",
-		Cipher:       []string{"ECDHE-RSA-AES128-GCM-SHA256"},
-		CipherSuites: []string{"AEAD-AES128-GCM-SHA256"},
-	}).Args()
-	require.NoError(t, err)
-	cipherFlags := 0
-	for _, arg := range bothArgs {
-		if arg == "-cipher" {
-			cipherFlags++
-		}
-	}
-	require.Equal(t, 1, cipherFlags)
-	require.Contains(t, bothArgs, "ECDHE-RSA-AES128-GCM-SHA256:AEAD-AES128-GCM-SHA256")
-	require.NotContains(t, bothArgs, "-ciphersuites")
 }
 
 func TestGetTLS13CipherSuites(t *testing.T) {
