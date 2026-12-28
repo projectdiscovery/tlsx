@@ -2,12 +2,12 @@ package clients
 
 import (
 	"bytes"
+	"context"
 	"crypto"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -35,6 +35,7 @@ type revocationCheck struct {
 	now           time.Time
 	fetches       int
 	issuer        *x509.Certificate
+	issuerErr     error
 	issuerChecked bool
 }
 
@@ -52,15 +53,21 @@ func (c *revocationCheck) spend() error {
 }
 
 // issuerFor returns the certificate's issuer, fetching it from the URL the
-// certificate names once, however many checks need it.
-func (c *revocationCheck) issuerFor() *x509.Certificate {
+// certificate names once, however many checks need it. A fetch the budget
+// refused is reported rather than hidden, so a caller never goes on without a
+// signature check it was owed.
+func (c *revocationCheck) issuerFor() (*x509.Certificate, error) {
 	if c.issuerChecked {
-		return c.issuer
+		return c.issuer, c.issuerErr
 	}
 	c.issuerChecked = true
 	for _, issuerURL := range c.cert.IssuingCertificateURL {
 		body, err := c.get(issuerURL)
 		if err != nil {
+			if errors.Is(err, errRevocationBudget) {
+				c.issuerErr = err
+				return nil, err
+			}
 			continue
 		}
 		if block, _ := pem.Decode(body); block != nil {
@@ -68,10 +75,10 @@ func (c *revocationCheck) issuerFor() *x509.Certificate {
 		}
 		if issuer, err := x509.ParseCertificate(body); err == nil {
 			c.issuer = issuer
-			return issuer
+			return issuer, nil
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 // get fetches a URL the certificate named, charged against its budget.
@@ -79,7 +86,37 @@ func (c *revocationCheck) get(target string) ([]byte, error) {
 	if err := c.spend(); err != nil {
 		return nil, err
 	}
-	return httpGet(target)
+	request, err := http.NewRequest(http.MethodGet, target, nil)
+	if err != nil {
+		return nil, err
+	}
+	return c.do(request, maxFetchedBody)
+}
+
+// do sends a request the certificate caused, carrying its budget through any
+// redirect, and reads the response up to the bound for a body of its kind.
+func (c *revocationCheck) do(request *http.Request, limit int64) ([]byte, error) {
+	response, err := revocationHTTPClient.Do(request.WithContext(context.WithValue(request.Context(), revocationCheckKey{}, c)))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode >= http.StatusMultipleChoices {
+		return nil, errors.New("unexpected status " + response.Status)
+	}
+	return readBounded(response, limit)
+}
+
+// readBounded reads a response body, refusing one larger than limit.
+func readBounded(response *http.Response, limit int64) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(body)) > limit {
+		return nil, errors.New("response body too large")
+	}
+	return body, nil
 }
 
 // ocsp checks the certificate against its OCSP responders, with the same
@@ -90,8 +127,8 @@ func (c *revocationCheck) ocsp() (revoked, ok bool) {
 	if len(c.cert.OCSPServer) == 0 {
 		return false, true
 	}
-	issuer := c.issuerFor()
-	if issuer == nil {
+	issuer, err := c.issuerFor()
+	if err != nil || issuer == nil {
 		return false, false
 	}
 	request, err := ocsp.CreateRequest(c.cert, issuer, &ocsp.RequestOptions{Hash: crypto.SHA1})
@@ -119,26 +156,25 @@ func (c *revocationCheck) ocspRequest(responder string, request []byte) ([]byte,
 	if err := c.spend(); err != nil {
 		return nil, err
 	}
-	var response *http.Response
+	var httpRequest *http.Request
 	var err error
 	if len(request) > 256 {
-		response, err = revocationHTTPClient.Post(responder, "application/ocsp-request", bytes.NewReader(request))
+		httpRequest, err = http.NewRequest(http.MethodPost, responder, bytes.NewReader(request))
+		if err == nil {
+			httpRequest.Header.Set("Content-Type", "application/ocsp-request")
+		}
 	} else {
-		response, err = revocationHTTPClient.Get(responder + "/" + url.QueryEscape(base64.StdEncoding.EncodeToString(request)))
+		httpRequest, err = http.NewRequest(http.MethodGet, responder+"/"+url.QueryEscape(base64.StdEncoding.EncodeToString(request)), nil)
 	}
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("unexpected status %s", response.Status)
-	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, maxOCSPResponse+1))
+	body, err := c.do(httpRequest, maxOCSPResponse)
 	if err != nil {
 		return nil, err
 	}
-	if len(body) > maxOCSPResponse {
-		return nil, errors.New("OCSP response too large")
+	if len(body) == 0 {
+		return nil, errors.New("empty OCSP response")
 	}
 	return body, nil
 }

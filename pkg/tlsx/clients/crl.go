@@ -4,8 +4,6 @@ import (
 	"container/list"
 	"crypto/x509"
 	"errors"
-	"io"
-	"net/http"
 	"net/url"
 	"sync"
 	"time"
@@ -35,6 +33,9 @@ type cachedCRL struct {
 	url        string
 	nextUpdate time.Time
 	revoked    map[string]struct{}
+	// verified records that the CRL's signature was checked against its issuer,
+	// so a certificate that can check it does not take another's unchecked copy
+	verified bool
 }
 
 type crlFetch struct {
@@ -97,15 +98,19 @@ func (c *crlCache) remove(element *list.Element) {
 
 // fetch loads a CRL after a cache miss. Concurrent misses for the same URL
 // share one download and parse.
-func (c *crlCache) fetch(check *revocationCheck, url string) (*cachedCRL, error) {
+func (c *crlCache) fetch(check *revocationCheck, url string, requireVerified bool) (*cachedCRL, error) {
 	c.mu.Lock()
-	if crl := c.getLocked(url, check.now); crl != nil {
+	if crl := c.getLocked(url, check.now); crl != nil && (!requireVerified || crl.verified) {
 		c.mu.Unlock()
 		return crl, nil
 	}
 	if call, ok := c.inflight[url]; ok {
 		c.mu.Unlock()
 		<-call.done
+		if errors.Is(call.err, errRevocationBudget) {
+			// the leader spent its own budget; this certificate has not
+			return c.fetch(check, url, requireVerified)
+		}
 		return call.crl, call.err
 	}
 	call := &crlFetch{done: make(chan struct{})}
@@ -141,10 +146,13 @@ func (c *revocationCheck) crl() (revoked, ok bool) {
 		if u, err := url.Parse(distributionPoint); err == nil && u.Scheme == "ldap" {
 			continue
 		}
+		// a certificate that names an issuer can check a CRL's signature, so it
+		// does not take a copy another certificate cached without checking
+		requireVerified := len(c.cert.IssuingCertificateURL) > 0
 		crl := crls.get(distributionPoint, c.now)
-		if crl == nil {
+		if crl == nil || (requireVerified && !crl.verified) {
 			var err error
-			if crl, err = crls.fetch(c, distributionPoint); err != nil {
+			if crl, err = crls.fetch(c, distributionPoint, requireVerified); err != nil {
 				return false, false
 			}
 		}
@@ -167,34 +175,29 @@ func fetchCRL(check *revocationCheck, distributionPoint string) (*cachedCRL, err
 	if err != nil {
 		return nil, err
 	}
-	if issuer := check.issuerFor(); issuer != nil {
+	issuer, err := check.issuerFor()
+	if err != nil {
+		// the budget refused the issuer fetch, so the signature cannot be
+		// checked: report the status as unknown rather than trust the CRL
+		return nil, err
+	}
+	verified := false
+	if issuer != nil {
 		if err := issuer.CheckCRLSignature(certList); err != nil { //nolint:staticcheck
 			return nil, err
 		}
+		verified = true
 	}
 	entries := certList.TBSCertList.RevokedCertificates
-	crl := &cachedCRL{url: distributionPoint, nextUpdate: certList.TBSCertList.NextUpdate, revoked: make(map[string]struct{}, len(entries))}
+	crl := &cachedCRL{url: distributionPoint, nextUpdate: certList.TBSCertList.NextUpdate, revoked: make(map[string]struct{}, len(entries)), verified: verified}
 	for _, entry := range entries {
 		crl.revoked[entry.SerialNumber.Text(16)] = struct{}{}
 	}
 	return crl, nil
 }
 
+// httpGet fetches one URL with a fresh budget, for callers outside a
+// certificate's check.
 func httpGet(target string) ([]byte, error) {
-	resp, err := revocationHTTPClient.Get(target)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, errors.New("unexpected status " + resp.Status)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxFetchedBody+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(body) > maxFetchedBody {
-		return nil, errors.New("response body too large")
-	}
-	return body, nil
+	return newRevocationCheck(&x509.Certificate{}, time.Now()).get(target)
 }

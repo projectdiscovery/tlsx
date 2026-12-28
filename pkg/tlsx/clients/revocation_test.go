@@ -45,7 +45,7 @@ func testCA(t *testing.T, now time.Time) ([]byte, *x509.Certificate, *ecdsa.Priv
 
 // testLeaf returns a leaf signed by ca, with the given CRL distribution points,
 // OCSP responders and issuer URL.
-func testLeaf(t *testing.T, ca *x509.Certificate, caKey crypto.Signer, now time.Time, distributionPoints, responders []string, issuerURL string) *x509.Certificate {
+func testLeaf(t *testing.T, ca *x509.Certificate, caKey crypto.Signer, now time.Time, distributionPoints, responders []string, issuerURLs ...string) *x509.Certificate {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
@@ -60,9 +60,7 @@ func testLeaf(t *testing.T, ca *x509.Certificate, caKey crypto.Signer, now time.
 		CRLDistributionPoints: distributionPoints,
 		OCSPServer:            responders,
 	}
-	if issuerURL != "" {
-		template.IssuingCertificateURL = []string{issuerURL}
-	}
+	template.IssuingCertificateURL = issuerURLs
 	der, err := x509.CreateCertificate(rand.Reader, template, ca, &key.PublicKey, caKey)
 	require.NoError(t, err)
 	cert, err := x509.ParseCertificate(der)
@@ -225,4 +223,100 @@ func TestOCSPFetchUsesTheScanDialer(t *testing.T) {
 		}
 	}
 	require.Equal(t, 1, carriedResponder, "the proxy carried the OCSP request")
+}
+
+// A redirect is a request the certificate caused too, so it is charged against
+// the same budget rather than letting one fetch become ten.
+func TestIsTLSRevokedBoundsRedirects(t *testing.T) {
+	now := time.Now()
+	_, ca, caKey := testCA(t, now)
+
+	var requests int64
+	var serverURL string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt64(&requests, 1)
+		http.Redirect(w, r, serverURL+"/crl/again", http.StatusFound)
+	}))
+	defer server.Close()
+	serverURL = server.URL
+
+	cert := testLeaf(t, ca, caKey, now, []string{server.URL + "/crl/0"}, nil)
+	revoked, ok := isRevokedByCRL(cert, now)
+	require.False(t, revoked)
+	require.False(t, ok, "a fetch that cannot be completed leaves the status unknown")
+	require.LessOrEqual(t, atomic.LoadInt64(&requests), int64(maxRevocationFetches), "every redirect was charged against the budget")
+}
+
+// A CRL whose signature cannot be checked because the budget refused the issuer
+// is not trusted, and is not cached for the next certificate.
+func TestIsTLSRevokedDoesNotTrustACRLItCannotVerify(t *testing.T) {
+	now := time.Now()
+	_, ca, caKey := testCA(t, now)
+	_, otherCA, otherCAKey := testCA(t, now)
+	crlDER, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+		Number:     big.NewInt(1),
+		ThisUpdate: now.Add(-time.Hour),
+		NextUpdate: now.Add(time.Hour),
+	}, otherCA, otherCAKey)
+	require.NoError(t, err)
+
+	var crlRequests int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/crl/0" {
+			atomic.AddInt64(&crlRequests, 1)
+			_, _ = w.Write(crlDER)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	var issuerURLs []string
+	for i := 0; i < maxRevocationFetches+1; i++ {
+		issuerURLs = append(issuerURLs, fmt.Sprintf("%s/issuer/%d", server.URL, i))
+	}
+	cert := testLeaf(t, ca, caKey, now, []string{server.URL + "/crl/0"}, nil, issuerURLs...)
+	revoked, ok := isRevokedByCRL(cert, now)
+	require.False(t, revoked)
+	require.False(t, ok, "the budget refused the issuer, so the signature was never checked")
+	require.LessOrEqual(t, atomic.LoadInt64(&crlRequests), int64(1), "no CRL was trusted or cached without its signature check")
+}
+
+// One certificate's unchecked CRL is not another certificate's verified one.
+func TestIsTLSRevokedVerifiesACachedCRLForACertificateThatCan(t *testing.T) {
+	now := time.Now()
+	_, ca, caKey := testCA(t, now)
+	_, otherCA, otherCAKey := testCA(t, now)
+	crlDER, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+		Number:     big.NewInt(1),
+		ThisUpdate: now.Add(-time.Hour),
+		NextUpdate: now.Add(time.Hour),
+	}, otherCA, otherCAKey)
+	require.NoError(t, err)
+
+	var crlRequests int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ca.der" {
+			_, _ = w.Write(ca.Raw)
+			return
+		}
+		atomic.AddInt64(&crlRequests, 1)
+		_, _ = w.Write(crlDER)
+	}))
+	defer server.Close()
+
+	distributionPoint := fmt.Sprintf("%s/crl/%d", server.URL, now.UnixNano())
+	// the first certificate names no issuer, so its copy is cached unchecked
+	unchecked := testLeaf(t, ca, caKey, now, []string{distributionPoint}, nil)
+	revoked, ok := isRevokedByCRL(unchecked, now)
+	require.False(t, revoked)
+	require.True(t, ok, "a certificate that names no issuer takes the CRL as it is")
+
+	// the second can check the signature, and the cached copy is not signed by
+	// the issuer it knows
+	checking := testLeaf(t, ca, caKey, now, []string{distributionPoint}, nil, server.URL+"/ca.der")
+	revoked, ok = isRevokedByCRL(checking, now)
+	require.False(t, revoked)
+	require.False(t, ok, "the cached copy was fetched and rejected rather than reused")
+	require.Equal(t, int64(2), atomic.LoadInt64(&crlRequests), "the second certificate fetched the CRL again")
 }

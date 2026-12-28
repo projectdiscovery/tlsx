@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"math"
 	"net"
 	"net/http"
@@ -691,9 +692,34 @@ func revocationTransport() *http.Transport {
 			return (&net.Dialer{Timeout: revocationTimeout}).DialContext(ctx, network, address)
 		},
 		TLSHandshakeTimeout: revocationTimeout,
+		// a scan fetches from one origin per host, so there is nothing to reuse,
+		// and idle connections to origins a certificate named would pile up
+		DisableKeepAlives: true,
 	}
 }
 
+// maxRevocationRedirects bounds the redirects one fetch follows, on top of the
+// certificate's fetch budget, which every redirect is charged to.
+const maxRevocationRedirects = 5
+
 // revocationHTTPClient fetches the URLs a certificate names: through the scan's
 // dialer, with one bound on the whole exchange.
-var revocationHTTPClient = &http.Client{Timeout: revocationTimeout, Transport: revocationTransport()}
+var revocationHTTPClient = &http.Client{
+	Timeout:       revocationTimeout,
+	Transport:     revocationTransport(),
+	CheckRedirect: chargeRevocationRedirect,
+}
+
+// revocationCheckKey carries a certificate's fetch budget through a request, so
+// a redirect it follows is charged to the certificate that caused it.
+type revocationCheckKey struct{}
+
+func chargeRevocationRedirect(request *http.Request, via []*http.Request) error {
+	if len(via) >= maxRevocationRedirects {
+		return errors.New("too many redirects")
+	}
+	if check, ok := request.Context().Value(revocationCheckKey{}).(*revocationCheck); ok && check != nil {
+		return check.spend()
+	}
+	return nil
+}
