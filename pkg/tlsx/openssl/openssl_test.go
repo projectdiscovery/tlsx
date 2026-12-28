@@ -253,6 +253,19 @@ func TestNewRejectsProxy(t *testing.T) {
 	require.ErrorIs(t, err, ErrProxyNotSupported)
 }
 
+func TestNewRejectsALPN(t *testing.T) {
+	if !IsAvailable() {
+		t.Skip("openssl binary not available")
+	}
+	client, err := New(&clients.Options{ALPN: []string{"h2"}})
+	require.Nil(t, client)
+	require.ErrorIs(t, err, ErrALPNNotSupported)
+
+	client, err = New(&clients.Options{})
+	require.NoError(t, err)
+	require.NotNil(t, client)
+}
+
 func TestGetOpenSSLOptsCiphers(t *testing.T) {
 	if len(AllCiphersNames) < 2 {
 		t.Skip("need at least 2 openssl ciphers")
