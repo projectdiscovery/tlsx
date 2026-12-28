@@ -382,10 +382,13 @@ func TestIsTLSRevokedVerifiesASharedCRLForACertificateThatCan(t *testing.T) {
 	// test cannot pass by taking the cached copy instead
 	select {
 	case <-joined:
+		close(release)
 	case <-time.After(5 * time.Second):
+		// release the handler before failing: the deferred server.Close waits
+		// for it, so failing without this hangs the test instead of reporting
+		close(release)
 		t.Fatal("the second certificate did not join the in-flight fetch")
 	}
-	close(release)
 
 	first := <-leader
 	require.False(t, first.revoked)
