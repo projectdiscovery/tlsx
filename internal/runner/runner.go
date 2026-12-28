@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"strconv"
@@ -48,6 +49,7 @@ type Runner struct {
 	dnsclient    *dnsx.DNSX
 	ptrclient    *dnsx.DNSX // set only with -rev-ptr-sni
 	pdcpWriter   *pdcp.UploadWriter
+	proxyClient  *http.Client
 }
 
 // New creates a new runner from provided configuration options
@@ -71,17 +73,6 @@ func New(options *clients.Options) (*Runner, error) {
 	if options.Version {
 		gologger.Info().Msgf("Current version: %s", version)
 		return nil, nil
-	}
-
-	if !options.DisableUpdateCheck {
-		latestVersion, err := updateutils.GetToolVersionCallback("tlsx", version)()
-		if err != nil {
-			if options.Verbose {
-				gologger.Error().Msgf("tlsx version check failed: %v", err.Error())
-			}
-		} else {
-			gologger.Info().Msgf("Current tlsx version %v %v", version, updateutils.GetVersionDescription(version, latestVersion))
-		}
 	}
 
 	runner := &Runner{options: options}
@@ -122,6 +113,30 @@ func New(options *clients.Options) (*Runner, error) {
 	}
 	runner.fastDialer = fastDialer
 	runner.options.Fastdialer = fastDialer
+
+	// the version check and the cloud upload are not scans, but they leave from
+	// this machine too, so a scan behind -proxy keeps them on the proxy
+	if options.Proxy != "" {
+		runner.proxyClient = &http.Client{Transport: &http.Transport{DialContext: fastDialer.Dial}}
+	}
+	proxyClient := runner.proxyClient
+
+	if !options.DisableUpdateCheck {
+		if proxyClient != nil {
+			updateutils.DefaultHttpClient = &http.Client{
+				Timeout:   updateutils.VersionCheckTimeout,
+				Transport: proxyClient.Transport,
+			}
+		}
+		latestVersion, err := updateutils.GetToolVersionCallback("tlsx", version)()
+		if err != nil {
+			if options.Verbose {
+				gologger.Error().Msgf("tlsx version check failed: %v", err.Error())
+			}
+		} else {
+			gologger.Info().Msgf("Current tlsx version %v %v", version, updateutils.GetVersionDescription(version, latestVersion))
+		}
+	}
 
 	dnsOptions := dnsx.DefaultOptions
 	dnsOptions.MaxRetries = runner.options.Retries
@@ -164,7 +179,7 @@ func New(options *clients.Options) (*Runner, error) {
 			}
 		} else {
 			ctx := context.Background()
-			pdcpWriter, err := pdcp.NewUploadWriterCallback(ctx, creds)
+			pdcpWriter, err := pdcp.NewUploadWriterCallback(ctx, creds, proxyClient)
 			if err != nil {
 				if options.Verbose {
 					gologger.Warning().Msgf("Could not initialize PDCP upload writer: %s", err)
@@ -210,7 +225,7 @@ func (r *Runner) Close() error {
 			gologger.Warning().Msgf("Could not get PDCP credentials for file upload: %s", err)
 		} else {
 			ctx := context.Background()
-			pdcpWriter, err := pdcp.NewUploadWriterCallback(ctx, creds)
+			pdcpWriter, err := pdcp.NewUploadWriterCallback(ctx, creds, r.proxyClient)
 			if err != nil {
 				gologger.Warning().Msgf("Could not initialize PDCP upload writer for file: %s", err)
 			} else {

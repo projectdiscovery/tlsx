@@ -30,8 +30,11 @@ const (
 	flushTimer     = time.Minute
 	MaxChunkSize   = 4 * unitutils.Mega // 4 MB
 	xidRe          = `^[a-z0-9]{20}$`
-	teamIDHeader   = "X-Team-Id"
-	NoneTeamID     = "none"
+	// maxUploadResponseBody bounds the reply to an upload. It carries an id and
+	// a status, so a body past this is not one this client can use.
+	maxUploadResponseBody = 1 * unitutils.Mega
+	teamIDHeader          = "X-Team-Id"
+	NoneTeamID            = "none"
 )
 
 var (
@@ -58,7 +61,7 @@ type UploadWriter struct {
 
 // NewUploadWriterCallback creates a new upload writer callback
 // which when enabled periodically uploads the results to pdcp assets dashboard
-func NewUploadWriterCallback(ctx context.Context, creds *pdcpauth.PDCPCredentials) (*UploadWriter, error) {
+func NewUploadWriterCallback(ctx context.Context, creds *pdcpauth.PDCPCredentials, client *http.Client) (*UploadWriter, error) {
 	if creds == nil {
 		return nil, fmt.Errorf("no credentials provided")
 	}
@@ -81,6 +84,9 @@ func NewUploadWriterCallback(ctx context.Context, creds *pdcpauth.PDCPCredential
 	opts := retryablehttp.DefaultOptionsSingle
 	opts.NoAdjustTimeout = true
 	opts.Timeout = time.Duration(3) * time.Minute
+	if client != nil {
+		opts.HttpClient = client
+	}
 	u.client = retryablehttp.NewClient(opts)
 	// start auto commit
 	// upload every 1 minute or when buffer is full
@@ -201,9 +207,12 @@ func (u *UploadWriter) upload(data []byte) error {
 	defer func() {
 		_ = resp.Body.Close()
 	}()
-	bin, err := io.ReadAll(resp.Body)
+	bin, err := io.ReadAll(io.LimitReader(resp.Body, maxUploadResponseBody+1))
 	if err != nil {
 		return errkit.Wrap(err, "could not get id from response")
+	}
+	if int64(len(bin)) > maxUploadResponseBody {
+		return fmt.Errorf("could not get id from response: body exceeds %d bytes", maxUploadResponseBody)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("could not upload results got status code %v on %v", resp.StatusCode, resp.Request.URL.String())
