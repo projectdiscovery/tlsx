@@ -175,9 +175,10 @@ func (s *CTLogsService) httpClient() *http.Client {
 // errBodyTooLarge reports a response body past the configured bound.
 var errBodyTooLarge = errors.New("ctlogs: response body exceeds the configured bound")
 
-// newServiceHTTPClient builds the client every CT log fetch uses: connections
-// through the configured dialer, and a body that stops at the configured
-// bound instead of being read whole.
+// newServiceHTTPClient builds the client every per-log fetch uses: connections
+// through the configured dialer, and a body that stops at the configured bound
+// instead of being read whole. The log list has its own client (see
+// listHTTPClient), because it is a single fetch to a different host.
 func newServiceHTTPClient(options ServiceOptions) *http.Client {
 	transport := &http.Transport{
 		DialContext:         options.DialContext,
