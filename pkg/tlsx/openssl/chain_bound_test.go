@@ -80,3 +80,60 @@ func TestOpenSSLChainLengthIsBounded(t *testing.T) {
 		t.Errorf("chain reports %d converted plus %d truncated, want %d presented", len(response.Chain), response.ChainTruncated, want)
 	}
 }
+
+// TestOpenSSLChainKeepsRepeatedCertificates checks the count the backend
+// reports against what the server presented. A server that sends the same
+// intermediate twice still presented three certificates, and the ctls backend
+// prints all three, so the openssl backend must not quietly deduplicate them
+// away and then report no truncation.
+func TestOpenSSLChainKeepsRepeatedCertificates(t *testing.T) {
+	mk := func(serial int64) ([]byte, *ecdsa.PrivateKey) {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tmpl := &x509.Certificate{
+			SerialNumber: big.NewInt(serial),
+			Subject:      pkix.Name{CommonName: "localhost"},
+			DNSNames:     []string{"localhost"},
+			NotBefore:    time.Now().Add(-time.Hour),
+			NotAfter:     time.Now().Add(time.Hour),
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return der, key
+	}
+	leafDER, leafKey := mk(1)
+	a, _ := mk(2)
+	b, _ := mk(3)
+
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	server.TLS = &ctls.Config{Certificates: []ctls.Certificate{{Certificate: [][]byte{leafDER, a, a, b}, PrivateKey: leafKey}}}
+	server.StartTLS()
+	defer server.Close()
+
+	parsedURL, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dialer.Close()
+
+	client, err := openssl.New(&clients.Options{Fastdialer: dialer, TLSChain: true, Timeout: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := parsedURL.Hostname()
+	response, err := client.ConnectWithOptions(host, host, parsedURL.Port(), clients.ConnectOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := len(response.Chain)+response.ChainTruncated, 3; got != want {
+		t.Errorf("server presented 3 chain certificates, backend reports %d records plus %d truncated", len(response.Chain), response.ChainTruncated)
+	}
+}

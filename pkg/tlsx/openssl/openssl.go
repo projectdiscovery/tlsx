@@ -140,14 +140,18 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 	// count: -un has to answer the same on all three backends.
 	var chainCerts []*x509.Certificate
 	if opensslOpts.CertChain {
-		chainCerts = certificatesWithoutLeaf(deduplicateCertificates(resp.AllCerts), resp.AllCerts[0])
+		// Keep the chain as presented, duplicates included: that is what
+		// -tls-chain prints, and it is the list the ctls backend reports, so
+		// both backends give the same records and the same presented count.
+		// The deduplicated list is only used to answer -un below.
+		chainCerts = certificatesWithoutLeaf(resp.AllCerts, resp.AllCerts[0])
 	} else if certs := getCertChain(ctx, opensslOpts); len(certs) > 0 {
 		// This list comes from a second handshake, whose leaf can differ from
 		// resp.AllCerts[0] when the server rotates certificates, so drop it by
 		// position instead of by comparing it with the first handshake's leaf.
 		chainCerts = certs[1:]
 	}
-	response.Untrusted = clients.IsUntrustedCA(chainCerts)
+	response.Untrusted = clients.IsUntrustedCA(deduplicateCertificates(chainCerts))
 
 	if c.options.TLSChain {
 		kept, truncated := clients.BoundChainCertificates(chainCerts)
