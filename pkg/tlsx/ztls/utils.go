@@ -40,6 +40,9 @@ func ConvertCertificateToResponse(options *clients.Options, hostname string, cer
 	if cert == nil {
 		return nil
 	}
+	if options == nil {
+		options = &clients.Options{}
+	}
 	signatureAlgorithm := clients.SignatureAlgorithmFromCertificate(cert.Raw)
 	if signatureAlgorithm == "" {
 		signatureAlgorithm = cert.SignatureAlgorithmName()

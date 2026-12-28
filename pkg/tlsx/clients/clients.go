@@ -491,6 +491,9 @@ func IsMisMatchedCert(host string, alternativeNames []string) bool {
 // Revocation checks (CRL/OCSP) only run when options.Revoked is enabled.
 // When the status cannot be determined it returns options.HardFail.
 func IsTLSRevoked(options *Options, cert *x509.Certificate) bool {
+	if options == nil {
+		options = &Options{}
+	}
 	if !options.Revoked || cert == nil {
 		return options.HardFail
 	}
@@ -520,6 +523,9 @@ func IsTLSRevoked(options *Options, cert *x509.Certificate) bool {
 
 // IsZTLSRevoked returns true if the certificate has been revoked
 func IsZTLSRevoked(options *Options, cert *zx509.Certificate) bool {
+	if options == nil {
+		options = &Options{}
+	}
 	xcert, err := x509.ParseCertificate(cert.Raw)
 	if err != nil {
 		gologger.Debug().Msgf("ztls: failed to convert zx509->x509 while checking revocation status: %v", err)
