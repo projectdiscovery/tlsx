@@ -63,7 +63,7 @@ func newShortPageLog(t *testing.T, der []byte, treeSize, pageSize uint64) *httpt
 		if end-start+1 > pageSize {
 			end = start + pageSize - 1
 		}
-		var entries []map[string]string
+		entries := []map[string]string{}
 		for i := start; i <= end; i++ {
 			entries = append(entries, entry)
 		}
@@ -146,6 +146,28 @@ func TestFetchNewEntriesReachesTreeSize(t *testing.T) {
 		if index != uint64(i) {
 			t.Fatalf("entry %d has index %d, want every entry once and in order", i, index)
 		}
+	}
+}
+
+// A log can answer with no entries below its tree size. That has to end the
+// poll, otherwise it asks for the same page forever.
+func TestFetchNewEntriesStopsOnEmptyPage(t *testing.T) {
+	srv := newShortPageLog(t, generateCertDER(t, "example.com"), 1000, 0)
+	client, err := NewCTLogClient(CTLogInfo{URL: srv.URL, Description: "empty page"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	svc := &CTLogsService{deduper: boom.NewInverseBloomFilter(100), ctx: ctx}
+	source := &CTLogSource{Client: client, WindowSize: 256, LastSize: 500}
+
+	if err := svc.fetchNewEntries(source); err != nil {
+		t.Fatalf("the poll did not end by itself: %v", err)
+	}
+	if source.LastSize != 500 {
+		t.Errorf("LastSize = %d after an empty page, want 500", source.LastSize)
 	}
 }
 
