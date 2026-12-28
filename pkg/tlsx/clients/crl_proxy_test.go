@@ -120,7 +120,7 @@ func (p *socksProxy) handle(conn net.Conn) {
 	if p.serveBody != nil {
 		status, body = p.serveBody(req)
 	}
-	_, _ = conn.Write([]byte(fmt.Sprintf("HTTP/1.1 %d %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", status, http.StatusText(status), len(body))))
+	_, _ = fmt.Fprintf(conn, "HTTP/1.1 %d %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", status, http.StatusText(status), len(body))
 	_, _ = conn.Write(body)
 }
 
