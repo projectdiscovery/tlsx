@@ -275,7 +275,10 @@ func newUploadClient(scanClient *http.Client) *retryablehttp.Client {
 	opts.NoAdjustTimeout = true
 	opts.Timeout = time.Duration(3) * time.Minute
 	if scanClient != nil {
-		opts.HttpClient = scanClient
+		// work on a copy so the redirect policy below does not change a
+		// client that the scan and others share
+		scanCopy := *scanClient
+		opts.HttpClient = &scanCopy
 	}
 	client := retryablehttp.NewClient(opts)
 	for _, c := range []*http.Client{client.HTTPClient, client.HTTPClient2} {
