@@ -235,9 +235,6 @@ func TestClientCertRequired(t *testing.T) {
 
 			actualResult := isClientCertRequired(result.Stderr)
 			if actualResult != tc.expectedResult {
-				if tc.expectedResult && strings.Contains(result.Stderr, "handshake failure") {
-					t.Skipf("openssl got generic handshake failure instead of specific cert alert (environment-dependent)")
-				}
 				t.Errorf("expected isClientCertRequired = %t but received %t\nstderr: %s", tc.expectedResult, actualResult, result.Stderr)
 			}
 		})
