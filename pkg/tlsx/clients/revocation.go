@@ -28,6 +28,10 @@ const maxOCSPResponse = 64 << 10
 
 var errRevocationBudget = errors.New("revocation check made too many requests")
 
+// errRevocationNoIssuer reports a CRL that could not be checked against the
+// issuer the certificate names, because no issuer certificate could be fetched.
+var errRevocationNoIssuer = errors.New("revocation check could not fetch the issuer of the CRL")
+
 // revocationCheck is the state of one certificate's revocation check: the
 // certificate, the issuer fetched for it, and how much fetching it has caused.
 type revocationCheck struct {

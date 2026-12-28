@@ -99,6 +99,14 @@ func (c *crlCache) remove(element *list.Element) {
 // fetch loads a CRL after a cache miss. Concurrent misses for the same URL
 // share one download and parse.
 func (c *crlCache) fetch(check *revocationCheck, url string, requireVerified bool) (*cachedCRL, error) {
+	return c.fetchShared(check, url, requireVerified, true)
+}
+
+// fetchShared joins an in-flight fetch for the same URL. A shared result that
+// does not meet this certificate's verification requirement is fetched again
+// under this certificate's own check, once: a certificate that can check a
+// CRL's signature does not take a copy another certificate took unchecked.
+func (c *crlCache) fetchShared(check *revocationCheck, url string, requireVerified, retry bool) (*cachedCRL, error) {
 	c.mu.Lock()
 	if crl := c.getLocked(url, check.now); crl != nil && (!requireVerified || crl.verified) {
 		c.mu.Unlock()
@@ -109,7 +117,11 @@ func (c *crlCache) fetch(check *revocationCheck, url string, requireVerified boo
 		<-call.done
 		if errors.Is(call.err, errRevocationBudget) {
 			// the leader spent its own budget; this certificate has not
-			return c.fetch(check, url, requireVerified)
+			return c.fetchShared(check, url, requireVerified, retry)
+		}
+		if retry && call.err == nil && requireVerified && (call.crl == nil || !call.crl.verified) {
+			// the leader could not check the signature; this certificate can
+			return c.fetchShared(check, url, requireVerified, false)
 		}
 		return call.crl, call.err
 	}
@@ -117,7 +129,7 @@ func (c *crlCache) fetch(check *revocationCheck, url string, requireVerified boo
 	c.inflight[url] = call
 	c.mu.Unlock()
 
-	crl, err := fetchCRL(check, url)
+	crl, err := fetchCRL(check, url, requireVerified)
 	if err == nil && check.now.Before(crl.nextUpdate) {
 		c.put(crl)
 	}
@@ -163,7 +175,7 @@ func (c *revocationCheck) crl() (revoked, ok bool) {
 	return false, true
 }
 
-func fetchCRL(check *revocationCheck, distributionPoint string) (*cachedCRL, error) {
+func fetchCRL(check *revocationCheck, distributionPoint string, requireVerified bool) (*cachedCRL, error) {
 	body, err := check.get(distributionPoint)
 	if err != nil {
 		return nil, err
@@ -187,6 +199,11 @@ func fetchCRL(check *revocationCheck, distributionPoint string) (*cachedCRL, err
 			return nil, err
 		}
 		verified = true
+	} else if requireVerified {
+		// the certificate names an issuer, so its CRL has to be checked, and no
+		// issuer could be fetched to check it: the status stays unknown rather
+		// than resting on a signature nobody verified
+		return nil, errRevocationNoIssuer
 	}
 	entries := certList.TBSCertList.RevokedCertificates
 	crl := &cachedCRL{url: distributionPoint, nextUpdate: certList.TBSCertList.NextUpdate, revoked: make(map[string]struct{}, len(entries)), verified: verified}

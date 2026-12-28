@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -319,4 +320,103 @@ func TestIsTLSRevokedVerifiesACachedCRLForACertificateThatCan(t *testing.T) {
 	require.False(t, revoked)
 	require.False(t, ok, "the cached copy was fetched and rejected rather than reused")
 	require.Equal(t, int64(2), atomic.LoadInt64(&crlRequests), "the second certificate fetched the CRL again")
+}
+
+// The cached case above is not the only way one certificate's unchecked CRL
+// reaches another: a certificate that arrives while the first fetch is in
+// flight waits for that fetch, and the result is shared. A certificate that can
+// check the signature must not take the shared copy unchecked either.
+func TestIsTLSRevokedVerifiesASharedCRLForACertificateThatCan(t *testing.T) {
+	now := time.Now()
+	_, ca, caKey := testCA(t, now)
+	_, otherCA, otherCAKey := testCA(t, now)
+	crlDER, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+		Number:     big.NewInt(1),
+		ThisUpdate: now.Add(-time.Hour),
+		NextUpdate: now.Add(time.Hour),
+	}, otherCA, otherCAKey)
+	require.NoError(t, err)
+
+	var crlRequests int64
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ca.der" {
+			_, _ = w.Write(ca.Raw)
+			return
+		}
+		if atomic.AddInt64(&crlRequests, 1) == 1 {
+			// hold the first fetch so the second certificate joins it
+			once.Do(func() { close(started) })
+			<-release
+		}
+		_, _ = w.Write(crlDER)
+	}))
+	defer server.Close()
+
+	distributionPoint := fmt.Sprintf("%s/crl/%d", server.URL, now.UnixNano())
+	unchecked := testLeaf(t, ca, caKey, now, []string{distributionPoint}, nil)
+	checking := testLeaf(t, ca, caKey, now, []string{distributionPoint}, nil, server.URL+"/ca.der")
+
+	type outcome struct {
+		revoked, ok bool
+	}
+	leader := make(chan outcome, 1)
+	go func() {
+		revoked, ok := isRevokedByCRL(unchecked, now)
+		leader <- outcome{revoked, ok}
+	}()
+
+	<-started
+	waiter := make(chan outcome, 1)
+	go func() {
+		revoked, ok := isRevokedByCRL(checking, now)
+		waiter <- outcome{revoked, ok}
+	}()
+	// the waiter joins the in-flight fetch: the leader is still holding it
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+
+	first := <-leader
+	require.False(t, first.revoked)
+	require.True(t, first.ok, "a certificate that names no issuer takes the CRL as it is")
+
+	second := <-waiter
+	require.False(t, second.revoked)
+	require.False(t, second.ok, "the shared copy was not signed by the issuer this certificate knows")
+	require.Equal(t, int64(2), atomic.LoadInt64(&crlRequests), "the waiter fetched the CRL again under its own check")
+}
+
+// A certificate that names an issuer it cannot fetch cannot check a CRL's
+// signature, so the CRL cannot decide anything for it: the status stays unknown
+// rather than reporting a serial found in a CRL signed by some other CA.
+func TestIsTLSRevokedDoesNotUseACRLWhoseIssuerItCannotFetch(t *testing.T) {
+	now := time.Now()
+	_, ca, caKey := testCA(t, now)
+	_, otherCA, otherCAKey := testCA(t, now)
+	crlDER, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+		Number:     big.NewInt(1),
+		ThisUpdate: now.Add(-time.Hour),
+		NextUpdate: now.Add(time.Hour),
+		RevokedCertificateEntries: []x509.RevocationListEntry{
+			{SerialNumber: big.NewInt(7), RevocationTime: now.Add(-time.Hour)},
+		},
+	}, otherCA, otherCAKey)
+	require.NoError(t, err)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/crl" {
+			_, _ = w.Write(crlDER)
+			return
+		}
+		// the issuer the certificate names is not served
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	cert := testLeaf(t, ca, caKey, now, []string{server.URL + "/crl"}, nil, server.URL+"/ca.der")
+	revoked, ok := isRevokedByCRL(cert, now)
+	require.False(t, revoked, "a CRL signed by another CA reported this certificate revoked")
+	require.False(t, ok, "the signature could not be checked, so the status is unknown")
 }
