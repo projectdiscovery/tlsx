@@ -49,10 +49,20 @@ func TestBoundNameKeepsAShortNameWhole(t *testing.T) {
 // A value can carry an escaped comma; cutting right after the backslash leaves
 // a rendered name that ends in a broken escape.
 func TestBoundNameLeavesNoDanglingEscape(t *testing.T) {
-	name := "CN=" + strings.Repeat("a", 509) + `\,rest`
+	name := "CN=" + strings.Repeat("a", 508) + `\,rest`
 	kept, total := BoundName(name)
 	require.Greater(t, total, utf8.RuneCountInString(kept))
 	require.False(t, strings.HasSuffix(kept, `\`), "the kept name does not end in the escape of a character it dropped")
+}
+
+// A parsed name can carry a byte that is not valid UTF-8, and the cut has to
+// fall on a boundary of the bytes that are there.
+func TestBoundNameCutsAnInvalidByteOnItsOwnBoundary(t *testing.T) {
+	name := "CN=" + strings.Repeat("a", 509) + "\xffx"
+	kept, total := BoundName(name)
+	require.Greater(t, total, MaxNameLength)
+	require.True(t, utf8.ValidString(kept), "the kept name is a valid prefix of the bytes")
+	require.LessOrEqual(t, len(kept), len(name))
 }
 
 func TestBoundNameListKeepsTheFirstValues(t *testing.T) {

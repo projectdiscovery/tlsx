@@ -67,7 +67,11 @@ func Convertx509toResponse(options *Options, hostname string, cert *x509.Certifi
 		response.Certificate = PemEncode(cert.Raw)
 	}
 	if options.DisplayDns {
-		response.Domains = GetUniqueDomainsFromCert(response)
+		// the domains come from the name the certificate carried, not from the
+		// bounded value the record prints
+		unbounded := *response
+		unbounded.SubjectCN = cert.Subject.CommonName
+		response.Domains = GetUniqueDomainsFromCert(&unbounded)
 	}
 	return response
 }

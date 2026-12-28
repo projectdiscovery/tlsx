@@ -66,14 +66,17 @@ func BoundName(name string) (string, int) {
 		return name, total
 	}
 	cut, kept, boundary := 0, 0, 0
-	for index, r := range name {
-		if kept == MaxNameLength {
-			break
-		}
+	for index := 0; index < len(name) && kept < MaxNameLength; {
+		// decode the rune rather than ranging: a name a backend hands us can
+		// carry a byte that is not valid UTF-8, and the cut has to fall on a
+		// boundary of the bytes that are there, not on a width the rune would
+		// have had if it were valid
+		r, size := utf8.DecodeRuneInString(name[index:])
 		if r == ',' && !escapedAt(name, index) {
-			boundary = index + 1
+			boundary = index + size
 		}
-		cut = index + utf8.RuneLen(r)
+		cut = index + size
+		index += size
 		kept++
 	}
 	if boundary > 0 && boundary <= cut {
@@ -82,10 +85,21 @@ func BoundName(name string) (string, int) {
 	// Do not leave the backslash that escapes the next character at the end of
 	// the kept text: with no component boundary before the bound the cut can
 	// land right after it, and the rendered name would end in a broken escape.
-	if cut < len(name) && name[cut] == ',' && escapedAt(name, cut) {
+	// The renderer escapes more than the comma, so the kept text ends in a
+	// broken escape whenever it ends in an odd number of backslashes.
+	if cut < len(name) && trailingBackslashes(name[:cut])%2 == 1 {
 		cut--
 	}
 	return name[:cut], total
+}
+
+// trailingBackslashes counts the backslashes a rendered name ends with.
+func trailingBackslashes(name string) int {
+	backslashes := 0
+	for i := len(name) - 1; i >= 0 && name[i] == 0x5c; i-- {
+		backslashes++
+	}
+	return backslashes
 }
 
 // escapedAt reports whether the byte at index is escaped by the backslash the
@@ -112,12 +126,12 @@ func BoundNameList(values []string) ([]string, int) {
 // comparing bytes with the character total would hide the cut.
 func reportName(hostname, field, kept string, total int) {
 	if count := utf8.RuneCountInString(kept); count < total {
-		gologger.Info().Msgf("%s: kept %d of %d %s", hostname, count, total, field)
+		gologger.Info().Msgf("%q: kept %d of %d %s", hostname, count, total, field)
 	}
 }
 
 func reportNameList(hostname, field string, kept, total int) {
 	if kept < total {
-		gologger.Info().Msgf("%s: kept %d of %d %s", hostname, kept, total, field)
+		gologger.Info().Msgf("%q: kept %d of %d %s", hostname, kept, total, field)
 	}
 }

@@ -87,7 +87,11 @@ func ConvertCertificateToResponse(options *clients.Options, hostname string, cer
 		PublicKeyBits:      clients.PublicKeyBits(cert.PublicKey),
 	}
 	if options.DisplayDns {
-		response.Domains = clients.GetUniqueDomainsFromCert(response)
+		// the domains come from the name the certificate carried, not from the
+		// bounded value the record prints
+		unbounded := *response
+		unbounded.SubjectCN = cert.Subject.CommonName
+		response.Domains = clients.GetUniqueDomainsFromCert(&unbounded)
 	}
 	if options.Cert {
 		response.Certificate = clients.PemEncode(cert.Raw)
