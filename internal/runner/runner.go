@@ -123,10 +123,14 @@ func New(options *clients.Options) (*Runner, error) {
 
 	if !options.DisableUpdateCheck {
 		if proxyClient != nil {
+			// the client is package-wide, so the one in use before this scan is
+			// put back once the check is done
+			previous := updateutils.DefaultHttpClient
 			updateutils.DefaultHttpClient = &http.Client{
 				Timeout:   updateutils.VersionCheckTimeout,
 				Transport: proxyClient.Transport,
 			}
+			defer func() { updateutils.DefaultHttpClient = previous }()
 		}
 		latestVersion, err := updateutils.GetToolVersionCallback("tlsx", version)()
 		if err != nil {
