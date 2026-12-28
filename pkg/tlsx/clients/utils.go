@@ -102,7 +102,7 @@ func GetUniqueDomainsFromCert(resp *CertificateResponse) []string {
 		}
 		domains[trimWildcardPrefix(domain)] = struct{}{}
 	}
-	if resp.SubjectCN != "" {
+	if strings.TrimSpace(resp.SubjectCN) != "" {
 		domains[trimWildcardPrefix(resp.SubjectCN)] = struct{}{}
 	}
 	return mapsutil.GetKeys(domains)
