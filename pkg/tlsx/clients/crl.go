@@ -186,8 +186,8 @@ func issuerFingerprint(issuer *x509.Certificate) [32]byte {
 // isRevokedByCRL checks cert against each of its CRL distribution points, the
 // way cfssl does: LDAP URLs are skipped, and a CRL that cannot be fetched or
 // whose signature does not verify against the issuer leaves the status unknown.
-func isRevokedByCRL(cert *x509.Certificate, now time.Time) (revoked, ok bool) {
-	return newRevocationCheck(cert, now).crl()
+func isRevokedByCRL(options *Options, cert *x509.Certificate, now time.Time) (revoked, ok bool) {
+	return newRevocationCheck(options, cert, now).crl()
 }
 
 // crl checks the certificate against each of its CRL distribution points, the
@@ -256,5 +256,5 @@ func fetchCRL(check *revocationCheck, distributionPoint string, requireVerified 
 // httpGet fetches one URL with a fresh budget, for callers outside a
 // certificate's check.
 func httpGet(target string) ([]byte, error) {
-	return newRevocationCheck(&x509.Certificate{}, time.Now()).get(target)
+	return newRevocationCheck(nil, &x509.Certificate{}, time.Now()).get(target)
 }

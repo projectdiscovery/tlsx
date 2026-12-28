@@ -135,7 +135,7 @@ func TestIsTLSRevokedBoundsFetchesPerCertificate(t *testing.T) {
 	}
 	cert := testLeaf(t, ca, caKey, now, distributionPoints, nil, server.URL+"/ca.der")
 
-	revoked, ok := isRevokedByCRL(cert, now)
+	revoked, ok := isRevokedByCRL(nil, cert, now)
 	require.False(t, revoked)
 	require.False(t, ok, "a check that runs out of fetches leaves the status unknown")
 	require.LessOrEqual(t, atomic.LoadInt64(&total), int64(maxRevocationFetches), "the certificate's fetch budget bounded the requests")
@@ -208,11 +208,8 @@ func TestOCSPFetchUsesTheScanDialer(t *testing.T) {
 	require.NoError(t, err)
 	defer dialer.Close()
 
-	SetRevocationDialer(dialer)
-	defer SetRevocationDialer(nil)
-
 	cert := testLeaf(t, ca, caKey, now, nil, []string{"http://192.0.2.1/ocsp"}, "http://192.0.2.1/ca.der")
-	require.False(t, IsTLSRevoked(&Options{Revoked: true}, cert))
+	require.False(t, IsTLSRevoked(&Options{Revoked: true, Fastdialer: dialer}, cert))
 
 	seen := socks.requests()
 	require.Contains(t, seen, "192.0.2.1", "the proxy was asked to reach the certificate's host")
@@ -242,7 +239,7 @@ func TestIsTLSRevokedBoundsRedirects(t *testing.T) {
 	serverURL = server.URL
 
 	cert := testLeaf(t, ca, caKey, now, []string{server.URL + "/crl/0"}, nil)
-	revoked, ok := isRevokedByCRL(cert, now)
+	revoked, ok := isRevokedByCRL(nil, cert, now)
 	require.False(t, revoked)
 	require.False(t, ok, "a fetch that cannot be completed leaves the status unknown")
 	require.Equal(t, int64(maxRevocationRedirects), atomic.LoadInt64(&requests), "the redirect cap bounds the whole exchange, and it sits below the fetch budget here")
@@ -277,7 +274,7 @@ func TestIsTLSRevokedDoesNotTrustACRLItCannotVerify(t *testing.T) {
 		issuerURLs = append(issuerURLs, fmt.Sprintf("%s/issuer/%d", server.URL, i))
 	}
 	cert := testLeaf(t, ca, caKey, now, []string{server.URL + "/crl/0"}, nil, issuerURLs...)
-	revoked, ok := isRevokedByCRL(cert, now)
+	revoked, ok := isRevokedByCRL(nil, cert, now)
 	require.False(t, revoked)
 	require.False(t, ok, "the budget refused the issuer, so the signature was never checked")
 	require.LessOrEqual(t, atomic.LoadInt64(&crlRequests), int64(1), "no CRL was trusted or cached without its signature check")
@@ -309,14 +306,14 @@ func TestIsTLSRevokedVerifiesACachedCRLForACertificateThatCan(t *testing.T) {
 	distributionPoint := fmt.Sprintf("%s/crl/%d", server.URL, now.UnixNano())
 	// the first certificate names no issuer, so its copy is cached unchecked
 	unchecked := testLeaf(t, ca, caKey, now, []string{distributionPoint}, nil)
-	revoked, ok := isRevokedByCRL(unchecked, now)
+	revoked, ok := isRevokedByCRL(nil, unchecked, now)
 	require.False(t, revoked)
 	require.True(t, ok, "a certificate that names no issuer takes the CRL as it is")
 
 	// the second can check the signature, and the cached copy is not signed by
 	// the issuer it knows
 	checking := testLeaf(t, ca, caKey, now, []string{distributionPoint}, nil, server.URL+"/ca.der")
-	revoked, ok = isRevokedByCRL(checking, now)
+	revoked, ok = isRevokedByCRL(nil, checking, now)
 	require.False(t, revoked)
 	require.False(t, ok, "the cached copy was fetched and rejected rather than reused")
 	require.Equal(t, int64(2), atomic.LoadInt64(&crlRequests), "the second certificate fetched the CRL again")
@@ -364,7 +361,7 @@ func TestIsTLSRevokedVerifiesASharedCRLForACertificateThatCan(t *testing.T) {
 	}
 	leader := make(chan outcome, 1)
 	go func() {
-		revoked, ok := isRevokedByCRL(unchecked, now)
+		revoked, ok := isRevokedByCRL(nil, unchecked, now)
 		leader <- outcome{revoked, ok}
 	}()
 
@@ -375,7 +372,7 @@ func TestIsTLSRevokedVerifiesASharedCRLForACertificateThatCan(t *testing.T) {
 	defer func() { crls.onJoin = nil }()
 	waiter := make(chan outcome, 1)
 	go func() {
-		revoked, ok := isRevokedByCRL(checking, now)
+		revoked, ok := isRevokedByCRL(nil, checking, now)
 		waiter <- outcome{revoked, ok}
 	}()
 	// the leader holds the fetch until the waiter is in the shared path, so the
@@ -428,7 +425,7 @@ func TestIsTLSRevokedDoesNotUseACRLWhoseIssuerItCannotFetch(t *testing.T) {
 	defer server.Close()
 
 	cert := testLeaf(t, ca, caKey, now, []string{server.URL + "/crl"}, nil, server.URL+"/ca.der")
-	revoked, ok := isRevokedByCRL(cert, now)
+	revoked, ok := isRevokedByCRL(nil, cert, now)
 	require.False(t, revoked, "a CRL signed by another CA reported this certificate revoked")
 	require.False(t, ok, "the signature could not be checked, so the status is unknown")
 }
@@ -467,13 +464,13 @@ func TestIsTLSRevokedDoesNotReuseACRLVerifiedByAnotherIssuer(t *testing.T) {
 	// the first certificate names the CA that signed the CRL, so its check
 	// verifies the signature and caches the result against that issuer
 	first := testLeaf(t, caX, keyX, now, []string{distributionPoint}, nil, server.URL+"/x.der")
-	revoked, ok := isRevokedByCRL(first, now)
+	revoked, ok := isRevokedByCRL(nil, first, now)
 	require.True(t, revoked, "the CRL is signed by this certificate's issuer and lists its serial")
 	require.True(t, ok)
 
 	// the second names another issuer, and the cached CRL is not its own
 	second := testLeaf(t, caY, keyY, now, []string{distributionPoint}, nil, server.URL+"/y.der")
-	revoked, ok = isRevokedByCRL(second, now)
+	revoked, ok = isRevokedByCRL(nil, second, now)
 	require.False(t, revoked, "a CRL verified by another issuer decided this certificate's status")
 	require.False(t, ok, "the signature was not checked against this certificate's issuer")
 }

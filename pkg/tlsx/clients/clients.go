@@ -14,7 +14,6 @@ import (
 	"net"
 	"net/http"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/logrusorgru/aurora"
@@ -138,9 +137,9 @@ type Options struct {
 	Untrusted bool
 	// MisMatched displays if the cert is mismatched
 	MisMatched bool
-	// Revoked enables certificate revocation checks (CRL/OCSP via cfssl).
-	// Off by default: enabling this downloads full CRLs and can consume large
-	// amounts of memory under high concurrency.
+	// Revoked enables certificate revocation checks (CRL/OCSP).
+	// Off by default: enabling this downloads CRLs the certificates name, and
+	// the fetches are charged against a per-certificate budget.
 	Revoked bool
 	// HardFail defines Revoke status when there are parse failures or other errors
 	// If HardFail is true then on any error certificate is considered as revoked
@@ -504,7 +503,7 @@ func IsTLSRevoked(options *Options, cert *x509.Certificate) bool {
 	if !options.Revoked || cert == nil {
 		return options.HardFail
 	}
-	check := newRevocationCheck(cert, time.Now())
+	check := newRevocationCheck(options, cert, time.Now())
 	revoked, ok := check.crl()
 	if !ok {
 		return options.HardFail
@@ -669,46 +668,46 @@ func ParseASN1DNSequenceWithZpkix(data []byte) string {
 // revocationTimeout bounds a revocation fetch.
 const revocationTimeout = 5 * time.Second
 
-// revocationDialer is the dialer revocation fetches use. A certificate chooses
-// the URLs they fetch, so they have to leave the way the scan leaves: through the
-// proxy and the resolvers the scan was given, not straight from this machine.
-var revocationDialer atomic.Pointer[fastdialer.Dialer]
-
-// SetRevocationDialer sets the dialer revocation fetches use. A process runs one
-// scan's settings, which is what the shared cfssl client already assumes.
-func SetRevocationDialer(dialer *fastdialer.Dialer) {
-	revocationDialer.Store(dialer)
-}
-
-// revocationTransport returns the transport revocation fetches use: the scan's
-// dialer when one is set, so its proxy and resolvers apply, and a plain dialer
-// with the same bound otherwise.
-func revocationTransport() *http.Transport {
+// revocationTransport returns the transport revocation fetches use. The dialer
+// comes from the options of the check that caused the fetch, so a certificate's
+// URLs leave the way the scan leaves, through the proxy and the resolvers it was
+// given, and a library caller that set its own dialer keeps it. A check with no
+// dialer falls back to a plain one with the same bound.
+func revocationTransport(dialer *fastdialer.Dialer) *http.Transport {
 	return &http.Transport{
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-			if dialer := revocationDialer.Load(); dialer != nil {
+			if dialer != nil {
 				return dialer.Dial(ctx, network, address)
 			}
 			return (&net.Dialer{Timeout: revocationTimeout}).DialContext(ctx, network, address)
 		},
 		TLSHandshakeTimeout: revocationTimeout,
+		// the response headers are bounded too: a certificate names the host, so
+		// the host decides how many headers come back
+		MaxResponseHeaderBytes: 4096,
 		// a scan fetches from one origin per host, so there is nothing to reuse,
 		// and idle connections to origins a certificate named would pile up
 		DisableKeepAlives: true,
 	}
 }
 
+// revocationClientFor returns the client one check fetches with, built from the
+// options the check was started with.
+func revocationClientFor(options *Options) *http.Client {
+	var dialer *fastdialer.Dialer
+	if options != nil {
+		dialer = options.Fastdialer
+	}
+	return &http.Client{
+		Timeout:       revocationTimeout,
+		Transport:     revocationTransport(dialer),
+		CheckRedirect: chargeRevocationRedirect,
+	}
+}
+
 // maxRevocationRedirects bounds the redirects one fetch follows, on top of the
 // certificate's fetch budget, which every redirect is charged to.
 const maxRevocationRedirects = 5
-
-// revocationHTTPClient fetches the URLs a certificate names: through the scan's
-// dialer, with one bound on the whole exchange.
-var revocationHTTPClient = &http.Client{
-	Timeout:       revocationTimeout,
-	Transport:     revocationTransport(),
-	CheckRedirect: chargeRevocationRedirect,
-}
 
 // revocationCheckKey carries a certificate's fetch budget through a request, so
 // a redirect it follows is charged to the certificate that caused it.

@@ -144,14 +144,11 @@ func TestRevocationFetchUsesTheScanDialer(t *testing.T) {
 	require.NoError(t, err)
 	defer dialer.Close()
 
-	SetRevocationDialer(dialer)
-	defer SetRevocationDialer(nil)
-
 	cert := &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
 		CRLDistributionPoints: []string{"http://192.0.2.1/a-distribution-point.crl"},
 	}
-	revoked, ok := isRevokedByCRL(cert, time.Now())
+	revoked, ok := isRevokedByCRL(&Options{Revoked: true, Fastdialer: dialer}, cert, time.Now())
 	require.False(t, revoked)
 	require.False(t, ok, "a CRL that cannot be fetched leaves the status unknown")
 

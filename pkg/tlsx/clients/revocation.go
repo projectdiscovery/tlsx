@@ -40,16 +40,19 @@ var errRevocationNoIssuer = errors.New("revocation check could not fetch the iss
 // revocationCheck is the state of one certificate's revocation check: the
 // certificate, the issuer fetched for it, and how much fetching it has caused.
 type revocationCheck struct {
-	cert          *x509.Certificate
-	now           time.Time
+	cert *x509.Certificate
+	now  time.Time
+	// client fetches the URLs the certificate names, built from the options the
+	// check was started with so the fetches leave the way the scan leaves
+	client        *http.Client
 	fetches       int
 	issuer        *x509.Certificate
 	issuerErr     error
 	issuerChecked bool
 }
 
-func newRevocationCheck(cert *x509.Certificate, now time.Time) *revocationCheck {
-	return &revocationCheck{cert: cert, now: now}
+func newRevocationCheck(options *Options, cert *x509.Certificate, now time.Time) *revocationCheck {
+	return &revocationCheck{cert: cert, now: now, client: revocationClientFor(options)}
 }
 
 // spend charges one request against the certificate's budget.
@@ -105,7 +108,7 @@ func (c *revocationCheck) get(target string) ([]byte, error) {
 // do sends a request the certificate caused, carrying its budget through any
 // redirect, and reads the response up to the bound for a body of its kind.
 func (c *revocationCheck) do(request *http.Request, limit int64) ([]byte, error) {
-	response, err := revocationHTTPClient.Do(request.WithContext(context.WithValue(request.Context(), revocationCheckKey{}, c)))
+	response, err := c.client.Do(request.WithContext(context.WithValue(request.Context(), revocationCheckKey{}, c)))
 	if err != nil {
 		return nil, err
 	}
