@@ -339,13 +339,22 @@ func (service *CTLogsService) fetchNewEntries(source *CTLogSource) error {
 
 // processEntry processes a single CT log entry
 func (service *CTLogsService) processEntry(source *CTLogSource, entry *ct.LogEntry, index uint64) error {
-	// Skip if no X509 certificate
-	if entry.X509Cert == nil {
+	// A log entry carries either a final certificate or a precertificate, and
+	// most of what a modern log holds are precertificates. Reading only the
+	// final certificates made the stream report a fraction of the log while the
+	// counters showed nothing missing, so both kinds are converted here.
+	raw := []byte(nil)
+	if entry.X509Cert != nil {
+		raw = entry.X509Cert.Raw
+	} else if entry.Precert != nil && len(entry.Precert.Submitted.Data) > 0 {
+		raw = entry.Precert.Submitted.Data
+	}
+	if raw == nil {
 		return nil
 	}
 
 	// Convert CT certificate to standard x509 certificate
-	cert, err := x509.ParseCertificate(entry.X509Cert.Raw)
+	cert, err := x509.ParseCertificate(raw)
 	if err != nil {
 		return fmt.Errorf("failed to parse certificate: %w", err)
 	}
