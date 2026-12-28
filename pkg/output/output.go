@@ -3,6 +3,7 @@ package output
 import (
 	"bytes"
 	"fmt"
+	"net"
 	"os"
 	"regexp"
 	"strings"
@@ -143,9 +144,9 @@ func (w *StandardWriter) formatStandard(output *clients.Response) ([]byte, error
 	}
 
 	if !w.options.RespOnly {
-		builder.WriteString(output.Host)
-		builder.WriteString(":")
-		builder.WriteString(output.Port)
+		// JoinHostPort brackets an IPv6 host, so "2001:db8::1" on port 443 is
+		// printed as "[2001:db8::1]:443" instead of the ambiguous "2001:db8::1:443".
+		builder.WriteString(net.JoinHostPort(strings.Trim(output.Host, "[]"), output.Port))
 		if (w.options.ScanAllIPs || len(w.options.IPVersion) > 0) && output.IP != "" {
 			builder.WriteString(" (")
 			builder.WriteString(output.IP)
