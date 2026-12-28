@@ -1,8 +1,8 @@
 package clients
 
 import (
-	"bytes"
 	"container/list"
+	"crypto/sha256"
 	"crypto/x509"
 	"errors"
 	"net/url"
@@ -39,10 +39,12 @@ type cachedCRL struct {
 	revoked    map[string]struct{}
 	// verified records that the CRL's signature was checked against its issuer,
 	// so a certificate that can check it does not take another's unchecked copy.
-	// verifiedBy is the issuer whose signature was checked: a CRL a URL serves
-	// can be signed by any CA, so the check only counts for that issuer.
+	// verifiedBy is a fingerprint of the issuer whose signature was checked: a
+	// CRL a URL serves can be signed by any CA, so the check only counts for
+	// that issuer. A fingerprint rather than the certificate, because an issuer
+	// response can be large and the cache's cost does not count it.
 	verified   bool
-	verifiedBy []byte
+	verifiedBy [32]byte
 }
 
 type crlFetch struct {
@@ -65,13 +67,13 @@ func crlCost(crl *cachedCRL) int {
 
 // get returns the cached CRL for url, unless it is missing, past its next
 // update, or was verified by an issuer other than verifiedBy.
-func (c *crlCache) get(url string, now time.Time, verifiedBy []byte) *cachedCRL {
+func (c *crlCache) get(url string, now time.Time, verifiedBy *[32]byte) *cachedCRL {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.getLocked(url, now, verifiedBy)
 }
 
-func (c *crlCache) getLocked(url string, now time.Time, verifiedBy []byte) *cachedCRL {
+func (c *crlCache) getLocked(url string, now time.Time, verifiedBy *[32]byte) *cachedCRL {
 	element, ok := c.byURL[url]
 	if !ok {
 		return nil
@@ -81,7 +83,7 @@ func (c *crlCache) getLocked(url string, now time.Time, verifiedBy []byte) *cach
 		c.remove(element)
 		return nil
 	}
-	if verifiedBy != nil && !bytes.Equal(crl.verifiedBy, verifiedBy) {
+	if verifiedBy != nil && crl.verifiedBy != *verifiedBy {
 		return nil
 	}
 	c.order.MoveToFront(element)
@@ -121,7 +123,7 @@ func (c *crlCache) fetchShared(check *revocationCheck, url string, requireVerifi
 	// a certificate that can check the signature only accepts a CRL checked
 	// against the issuer it names, so the issuer is resolved before the cache is
 	// consulted; issuerFor fetches it once for the whole check
-	var verifiedBy []byte
+	var verifiedBy *[32]byte
 	if requireVerified {
 		issuer, err := check.issuerFor()
 		if err != nil {
@@ -130,7 +132,8 @@ func (c *crlCache) fetchShared(check *revocationCheck, url string, requireVerifi
 		if issuer == nil {
 			return nil, errRevocationNoIssuer
 		}
-		verifiedBy = issuer.Raw
+		fingerprint := issuerFingerprint(issuer)
+		verifiedBy = &fingerprint
 	}
 	c.mu.Lock()
 	if crl := c.getLocked(url, check.now, verifiedBy); crl != nil {
@@ -144,7 +147,7 @@ func (c *crlCache) fetchShared(check *revocationCheck, url string, requireVerifi
 		}
 		<-call.done
 		unusable := call.err != nil && (errors.Is(call.err, errRevocationBudget) || errors.Is(call.err, errRevocationNoIssuer))
-		unverified := call.err == nil && verifiedBy != nil && (call.crl == nil || !bytes.Equal(call.crl.verifiedBy, verifiedBy))
+		unverified := call.err == nil && verifiedBy != nil && (call.crl == nil || call.crl.verifiedBy != *verifiedBy)
 		if retry && (unusable || unverified) {
 			// the leader's result is not this certificate's answer, and this
 			// certificate has not fetched anything yet: fetch under its own
@@ -172,6 +175,12 @@ func (c *crlCache) fetchShared(check *revocationCheck, url string, requireVerifi
 	close(call.done)
 	c.mu.Unlock()
 	return crl, err
+}
+
+// issuerFingerprint identifies the certificate a CRL's signature was checked
+// against, in a fixed size the cache can hold for every entry.
+func issuerFingerprint(issuer *x509.Certificate) [32]byte {
+	return sha256.Sum256(issuer.Raw)
 }
 
 // isRevokedByCRL checks cert against each of its CRL distribution points, the
@@ -223,13 +232,13 @@ func fetchCRL(check *revocationCheck, distributionPoint string, requireVerified 
 		return nil, err
 	}
 	verified := false
-	var verifiedBy []byte
+	var verifiedBy [32]byte
 	if issuer != nil {
 		if err := issuer.CheckCRLSignature(certList); err != nil { //nolint:staticcheck
 			return nil, err
 		}
 		verified = true
-		verifiedBy = issuer.Raw
+		verifiedBy = issuerFingerprint(issuer)
 	} else if requireVerified {
 		// the certificate names an issuer, so its CRL has to be checked, and no
 		// issuer could be fetched to check it: the status stays unknown rather
