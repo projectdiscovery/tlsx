@@ -50,6 +50,8 @@ func ConvertCertificateToResponse(options *clients.Options, hostname string, cer
 	subjectAN := make([]string, 0, len(cert.DNSNames)+len(cert.IPAddresses))
 	subjectAN = append(subjectAN, cert.DNSNames...)
 	subjectAN = append(subjectAN, clients.IPAddressesToStrings(cert.IPAddresses)...)
+	subjectAN, subjectANTotal := clients.BoundSubjectAN(subjectAN)
+	clients.ReportSubjectAN(hostname, subjectAN, subjectANTotal)
 	response := &clients.CertificateResponse{
 		SubjectAN:          subjectAN,
 		Emails:             cert.EmailAddresses,
