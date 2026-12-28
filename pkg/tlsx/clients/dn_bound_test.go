@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
 )
@@ -28,11 +29,22 @@ func TestBoundSubjectDN(t *testing.T) {
 	long := builder.String()
 
 	kept, total = BoundSubjectDN(long)
-	require.Equal(t, len(long), total, "the caller learns how long the name was")
-	require.LessOrEqual(t, len(kept), maxSubjectDN, "the name stops at the bound")
+	require.Equal(t, utf8.RuneCountInString(long), total, "the caller learns how long the name was")
+	require.LessOrEqual(t, utf8.RuneCountInString(kept), maxSubjectDN, "the name stops at the bound")
 	require.True(t, strings.HasPrefix(long, kept), "the part kept is the start of the name")
-	require.False(t, strings.HasSuffix(kept, "OU=unit-"), "the cut falls between components")
 	require.True(t, strings.HasSuffix(kept, ","), "the cut falls on a component boundary")
+
+	// the bound counts characters, not bytes
+	wide := "O=" + strings.Repeat("界", 400)
+	kept, total = BoundSubjectDN(wide)
+	require.Equal(t, 402, total, "a wide rune counts once")
+	require.Equal(t, wide, kept, "a name inside the bound is kept whole")
+	require.Greater(t, len(wide), maxSubjectDN, "the same name is over the bound in bytes")
+
+	// an escaped comma is part of a value, not a boundary
+	escaped := "CN=example.com,O=" + strings.Repeat("x", 100) + `\,` + strings.Repeat("y", 600)
+	kept, _ = BoundSubjectDN(escaped)
+	require.Equal(t, "CN=example.com,", kept, "the cut falls on the only real boundary")
 }
 
 func TestConvertx509toResponseBoundsCertificateFields(t *testing.T) {

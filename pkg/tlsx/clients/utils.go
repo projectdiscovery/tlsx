@@ -11,6 +11,7 @@ import (
 	"net"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/starttls"
@@ -60,14 +61,35 @@ func boundStrings(values []string, limit int) ([]string, int) {
 // what it left out. The cut falls on a component boundary when the name has one
 // before the bound, so a truncated name stays readable.
 func BoundSubjectDN(name string) (string, int) {
-	if len(name) <= maxSubjectDN {
-		return name, len(name)
+	total := utf8.RuneCountInString(name)
+	if total <= maxSubjectDN {
+		return name, total
 	}
-	cut := maxSubjectDN
-	if index := strings.LastIndexByte(name[:cut], ','); index > 0 {
-		cut = index + 1
+	cut, kept, boundary := 0, 0, 0
+	for index, r := range name {
+		if kept == maxSubjectDN {
+			break
+		}
+		if r == ',' && !escapedAt(name, index) {
+			boundary = index + 1
+		}
+		cut = index + utf8.RuneLen(r)
+		kept++
 	}
-	return strings.ToValidUTF8(name[:cut], ""), len(name)
+	if boundary > 0 && boundary <= cut {
+		cut = boundary
+	}
+	return name[:cut], total
+}
+
+// escapedAt reports whether the byte at index is escaped by the backslash the
+// renderer puts before a comma inside a value.
+func escapedAt(name string, index int) bool {
+	backslashes := 0
+	for i := index - 1; i >= 0 && name[i] == '\\'; i-- {
+		backslashes++
+	}
+	return backslashes%2 == 1
 }
 
 // ReportSubjectAN says when a certificate named more subject alternative names
@@ -132,9 +154,9 @@ func Convertx509toResponse(options *Options, hostname string, cert *x509.Certifi
 		PublicKeyBits:      PublicKeyBits(cert.PublicKey),
 	}
 	response.IssuerDN, issuerDNTotal = BoundSubjectDN(ParseASN1DNSequenceWithZpkixOrDefault(cert.RawIssuer, cert.Issuer.String()))
-	ReportCertificateField(hostname, "characters of issuer name", len(response.IssuerDN), issuerDNTotal)
+	ReportCertificateField(hostname, "characters of issuer name", utf8.RuneCountInString(response.IssuerDN), issuerDNTotal)
 	response.SubjectDN, subjectDNTotal = BoundSubjectDN(ParseASN1DNSequenceWithZpkixOrDefault(cert.RawSubject, cert.Subject.String()))
-	ReportCertificateField(hostname, "characters of subject name", len(response.SubjectDN), subjectDNTotal)
+	ReportCertificateField(hostname, "characters of subject name", utf8.RuneCountInString(response.SubjectDN), subjectDNTotal)
 	if showcert {
 		response.Certificate = PemEncode(cert.Raw)
 	}
