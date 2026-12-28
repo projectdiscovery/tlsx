@@ -150,8 +150,10 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 	response.Untrusted = clients.IsUntrustedCA(chainCerts)
 
 	if c.options.TLSChain {
+		kept, truncated := clients.BoundChainCertificates(chainCerts)
+		response.ChainTruncated = truncated
 		responses := []*clients.CertificateResponse{}
-		for _, v := range chainCerts {
+		for _, v := range kept {
 			responses = append(responses, clients.Convertx509toResponse(c.options, clients.CertificateHost(hostname, options.SNI), v, c.options.Cert))
 		}
 		response.Chain = responses

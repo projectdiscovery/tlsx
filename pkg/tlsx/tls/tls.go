@@ -225,7 +225,9 @@ func (c *Client) newResponse(hostname, resolvedIP, port, serverName, sni string,
 	}
 	response.Untrusted = clients.IsUntrustedCA(certificateChain)
 	if c.options.TLSChain {
-		for _, cert := range certificateChain {
+		kept, truncated := clients.BoundChainCertificates(certificateChain)
+		response.ChainTruncated = truncated
+		for _, cert := range kept {
 			response.Chain = append(response.Chain, clients.Convertx509toResponse(c.options, certHost, cert, c.options.Cert))
 		}
 	}

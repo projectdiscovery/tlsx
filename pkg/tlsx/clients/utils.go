@@ -18,6 +18,21 @@ import (
 	mapsutil "github.com/projectdiscovery/utils/maps"
 )
 
+// MaxChainCertificates bounds how many of the certificates a server presents
+// are converted and printed for one host. The number of certificates in a
+// chain is chosen by the server, and each one costs a conversion and an output
+// record, so the count needs a ceiling.
+const MaxChainCertificates = 10
+
+// BoundChainCertificates returns the certificates from chain that fit under
+// MaxChainCertificates, and how many were left out.
+func BoundChainCertificates(chain []*x509.Certificate) ([]*x509.Certificate, int) {
+	if len(chain) <= MaxChainCertificates {
+		return chain, 0
+	}
+	return chain[:MaxChainCertificates], len(chain) - MaxChainCertificates
+}
+
 func Convertx509toResponse(options *Options, hostname string, cert *x509.Certificate, showcert bool) *CertificateResponse {
 	domainNames := []string{cert.Subject.CommonName}
 	domainNames = append(domainNames, cert.DNSNames...)

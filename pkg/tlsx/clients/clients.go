@@ -251,17 +251,19 @@ type Response struct {
 	// when ran using scan-mode auto.
 	TLSConnection string `json:"tls_connection,omitempty"`
 	// Chain is the chain of certificates
-	Chain              []*CertificateResponse `json:"chain,omitempty"`
-	JarmHash           string                 `json:"jarm_hash,omitempty"`
-	Ja3Hash            string                 `json:"ja3_hash,omitempty"`
-	Ja3sHash           string                 `json:"ja3s_hash,omitempty"`
-	ServerName         string                 `json:"sni,omitempty"`
-	VersionEnum        []string               `json:"version_enum,omitempty"`
-	TlsCiphers         []TlsCiphers           `json:"cipher_enum,omitempty"`
-	GroupEnum          []string               `json:"group_enum,omitempty"`
-	ClientHello        *ztls.ClientHello      `json:"client_hello,omitempty"`
-	ServerHello        *ztls.ServerHello      `json:"servers_hello,omitempty"`
-	ClientCertRequired *bool                  `json:"client_cert_required,omitempty"`
+	Chain []*CertificateResponse `json:"chain,omitempty"`
+	// ChainTruncated is how many chain certificates were left out after the cap
+	ChainTruncated     int               `json:"chain_truncated,omitempty"`
+	JarmHash           string            `json:"jarm_hash,omitempty"`
+	Ja3Hash            string            `json:"ja3_hash,omitempty"`
+	Ja3sHash           string            `json:"ja3s_hash,omitempty"`
+	ServerName         string            `json:"sni,omitempty"`
+	VersionEnum        []string          `json:"version_enum,omitempty"`
+	TlsCiphers         []TlsCiphers      `json:"cipher_enum,omitempty"`
+	GroupEnum          []string          `json:"group_enum,omitempty"`
+	ClientHello        *ztls.ClientHello `json:"client_hello,omitempty"`
+	ServerHello        *ztls.ServerHello `json:"servers_hello,omitempty"`
+	ClientCertRequired *bool             `json:"client_cert_required,omitempty"`
 	// CTLogSource is the Certificate Transparency log source for CT logs mode
 	CTLogSource string `json:"ctl_source,omitempty"`
 	// CTLogIndex is the index/offset of this entry in the CT log
