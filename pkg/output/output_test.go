@@ -129,6 +129,16 @@ func TestStandardWriter_formatStandardPrefixWithProbes(t *testing.T) {
 			want: "",
 		},
 		{
+			name: "cn with a blank common name",
+			opts: &clients.Options{NoColor: true, CN: true},
+			resp: func() *clients.Response {
+				r := baseResp()
+				r.SubjectCN = " "
+				return r
+			},
+			want: "",
+		},
+		{
 			name: "san with empty sans and tls version",
 			opts: &clients.Options{NoColor: true, SAN: true, TLSVersion: true},
 			resp: func() *clients.Response {
