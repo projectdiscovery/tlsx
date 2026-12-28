@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"unicode"
 
 	jsoniter "github.com/json-iterator/go"
 	"github.com/logrusorgru/aurora"
@@ -135,7 +136,7 @@ func (w *StandardWriter) formatStandard(output *clients.Response) ([]byte, error
 				continue
 			}
 			_ = globalDedupe.Set(hname, struct{}{})
-			builder.WriteString(hname)
+			builder.WriteString(sanitizeOutputText(hname))
 			builder.WriteString("\n")
 		}
 		outputdata := builder.Bytes()
@@ -176,6 +177,9 @@ func (w *StandardWriter) formatStandard(output *clients.Response) ([]byte, error
 		names = append(names, cert.SubjectCN)
 	}
 	uniqueNames := uniqueNormalizeCertNames(names)
+	for i, name := range uniqueNames {
+		uniqueNames[i] = sanitizeOutputText(name)
+	}
 	if len(uniqueNames) > 0 {
 		for _, name := range uniqueNames {
 			if w.options.RespOnly {
@@ -208,7 +212,7 @@ func (w *StandardWriter) formatStandard(output *clients.Response) ([]byte, error
 	}
 	if w.options.SO && len(cert.SubjectOrg) > 0 {
 		probeBuilder.WriteString(" [")
-		probeBuilder.WriteString(w.aurora.BrightYellow(strings.Join(cert.SubjectOrg, ",")).String())
+		probeBuilder.WriteString(w.aurora.BrightYellow(sanitizeOutputText(strings.Join(cert.SubjectOrg, ","))).String())
 		probeBuilder.WriteString("]")
 	}
 	if w.options.TLSVersion {
@@ -230,7 +234,7 @@ func (w *StandardWriter) formatStandard(output *clients.Response) ([]byte, error
 	}
 	if w.options.NegotiatedProtocol && output.ALPN != "" {
 		probeBuilder.WriteString(" [")
-		probeBuilder.WriteString(w.aurora.Cyan(output.ALPN).String())
+		probeBuilder.WriteString(w.aurora.Cyan(sanitizeOutputText(output.ALPN)).String())
 		probeBuilder.WriteString("]")
 	}
 	if w.options.Cipher {
@@ -357,6 +361,33 @@ func (w *StandardWriter) formatStandard(output *clients.Response) ([]byte, error
 
 // uniqueNormalizeCertNames removes *. wildcards from cert alternative
 // names and uniques them returning a final list.
+// sanitizeOutputText returns value as a single line that cannot end the line it
+// is printed on or drive the terminal. Certificate fields and server-advertised
+// values come from the target, so a newline or an escape sequence in one of them
+// would let a target forge result lines and write to the terminal.
+func sanitizeOutputText(value string) string {
+	if value == "" {
+		return value
+	}
+	var builder strings.Builder
+	builder.Grow(len(value))
+	for _, r := range value {
+		switch {
+		case r == '\n' || r == '\r' || r == '\t':
+			builder.WriteByte(' ')
+		case unicode.IsControl(r):
+			builder.WriteByte(' ')
+		case r == '\u2028' || r == '\u2029':
+			builder.WriteByte(' ')
+		case unicode.Is(unicode.Bidi_Control, r):
+			builder.WriteByte(' ')
+		default:
+			builder.WriteRune(r)
+		}
+	}
+	return builder.String()
+}
+
 func uniqueNormalizeCertNames(names []string) []string {
 	unique := make(map[string]struct{})
 	for _, value := range names {
