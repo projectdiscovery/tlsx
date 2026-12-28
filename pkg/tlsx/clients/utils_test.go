@@ -3,8 +3,10 @@ package clients
 import (
 	"context"
 	"net"
+	"strings"
 	"sync"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/stretchr/testify/require"
@@ -48,4 +50,21 @@ func TestGetConnDoesNotMutateOptions(t *testing.T) {
 	wg.Wait()
 
 	require.Zero(t, options.Timeout, "GetConn must not write the default timeout into shared options")
+}
+
+// TestBoundSubjectDNLeavesNoDanglingEscape checks the cut does not stop right
+// after the backslash that escapes a comma: the rendered name is display-only,
+// so a trailing lone backslash would show up as a broken escape.
+func TestBoundSubjectDNLeavesNoDanglingEscape(t *testing.T) {
+	name := strings.Repeat("x", 511) + `\,` + strings.Repeat("y", 10)
+	kept, total := BoundSubjectDN(name)
+	if total != utf8.RuneCountInString(name) {
+		t.Fatalf("total %d, want %d", total, utf8.RuneCountInString(name))
+	}
+	if strings.HasSuffix(kept, `\`) {
+		t.Errorf("kept value ends in a dangling escape: %q", kept[len(kept)-8:])
+	}
+	if !strings.HasPrefix(name, kept) {
+		t.Errorf("kept value is not a prefix of the name")
+	}
 }

@@ -79,6 +79,12 @@ func BoundSubjectDN(name string) (string, int) {
 	if boundary > 0 && boundary <= cut {
 		cut = boundary
 	}
+	// Do not leave the backslash that escapes the next character at the end of
+	// the kept text: with no component boundary before the bound the cut can
+	// land right after it, and the rendered name would end in a broken escape.
+	if cut < len(name) && name[cut] == ',' && escapedAt(name, cut) {
+		cut--
+	}
 	return name[:cut], total
 }
 
@@ -90,6 +96,18 @@ func escapedAt(name string, index int) bool {
 		backslashes++
 	}
 	return backslashes%2 == 1
+}
+
+// ReportSubjectDN says when a subject name was cut, counting the characters
+// kept rather than the bytes: a name in a multi-byte script has more bytes than
+// characters, and comparing bytes with the character total would hide the cut.
+func ReportSubjectDN(hostname, kept string, total int) {
+	reportCertificateField(hostname, "characters of subject name", utf8.RuneCountInString(kept), total)
+}
+
+// ReportIssuerDN is ReportSubjectDN for the issuer name.
+func ReportIssuerDN(hostname, kept string, total int) {
+	reportCertificateField(hostname, "characters of issuer name", utf8.RuneCountInString(kept), total)
 }
 
 // ReportSubjectAN says when a certificate named more subject alternative names
@@ -154,9 +172,9 @@ func Convertx509toResponse(options *Options, hostname string, cert *x509.Certifi
 		PublicKeyBits:      PublicKeyBits(cert.PublicKey),
 	}
 	response.IssuerDN, issuerDNTotal = BoundSubjectDN(ParseASN1DNSequenceWithZpkixOrDefault(cert.RawIssuer, cert.Issuer.String()))
-	ReportCertificateField(hostname, "characters of issuer name", utf8.RuneCountInString(response.IssuerDN), issuerDNTotal)
+	ReportIssuerDN(hostname, response.IssuerDN, issuerDNTotal)
 	response.SubjectDN, subjectDNTotal = BoundSubjectDN(ParseASN1DNSequenceWithZpkixOrDefault(cert.RawSubject, cert.Subject.String()))
-	ReportCertificateField(hostname, "characters of subject name", utf8.RuneCountInString(response.SubjectDN), subjectDNTotal)
+	ReportSubjectDN(hostname, response.SubjectDN, subjectDNTotal)
 	if showcert {
 		response.Certificate = PemEncode(cert.Raw)
 	}
