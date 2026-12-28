@@ -27,6 +27,7 @@ func TestBoundSubjectAN(t *testing.T) {
 	require.Len(t, kept, maxSubjectAN, "the list stops at the bound")
 	require.Equal(t, 5000, total, "the count is what the certificate carries, not what was kept")
 	require.Equal(t, names[:maxSubjectAN], kept, "the names kept are the ones the certificate lists first")
+	require.Equal(t, maxSubjectAN, cap(kept), "the kept list does not hold on to the names it left out")
 
 	short := names[:10]
 	kept, total = BoundSubjectAN(short)
@@ -65,4 +66,9 @@ func TestConvertx509toResponseBoundsSubjectAN(t *testing.T) {
 	// certificate rather than the kept list
 	require.NotContains(t, response.SubjectAN, names[len(names)-1])
 	require.False(t, IsMisMatchedCert(names[len(names)-1], append(IPAddressesToStrings(cert.IPAddresses), append(cert.DNSNames, cert.Subject.CommonName)...)))
+
+	// the response the scan builds says the same for that host, so the check is
+	// reading the certificate and not the kept list
+	beyond := Convertx509toResponse(&Options{}, names[len(names)-1], cert, false)
+	require.False(t, beyond.MisMatched, "a name past the kept list still belongs to the certificate")
 }

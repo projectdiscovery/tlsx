@@ -33,7 +33,11 @@ func BoundSubjectAN(names []string) ([]string, int) {
 	if len(names) <= maxSubjectAN {
 		return names, len(names)
 	}
-	return names[:maxSubjectAN], len(names)
+	// a copy, so the names left out are not kept alive by the slice's backing
+	// array
+	kept := make([]string, maxSubjectAN)
+	copy(kept, names[:maxSubjectAN])
+	return kept, len(names)
 }
 
 // ReportSubjectAN says when a certificate named more subject alternative names
