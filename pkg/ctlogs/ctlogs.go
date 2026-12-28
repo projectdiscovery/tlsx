@@ -193,10 +193,10 @@ func (service *CTLogsService) initLogSource(ctx context.Context, logInfo CTLogIn
 	case StartBeginning:
 		startSize = 0
 	case StartCustom:
+		// A log without an index of its own starts now, like the default.
+		startSize = sth.TreeSize
 		if idx, ok := customStartIndex(service.options.CustomStartIndices, logInfo); ok {
 			startSize = idx
-		} else {
-			startSize = 0
 		}
 	case StartNow:
 		fallthrough
