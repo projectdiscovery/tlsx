@@ -369,13 +369,22 @@ func TestIsTLSRevokedVerifiesASharedCRLForACertificateThatCan(t *testing.T) {
 	}()
 
 	<-started
+	joined := make(chan struct{})
+	var joinOnce sync.Once
+	crls.onJoin = func() { joinOnce.Do(func() { close(joined) }) }
+	defer func() { crls.onJoin = nil }()
 	waiter := make(chan outcome, 1)
 	go func() {
 		revoked, ok := isRevokedByCRL(checking, now)
 		waiter <- outcome{revoked, ok}
 	}()
-	// the waiter joins the in-flight fetch: the leader is still holding it
-	time.Sleep(100 * time.Millisecond)
+	// the leader holds the fetch until the waiter is in the shared path, so the
+	// test cannot pass by taking the cached copy instead
+	select {
+	case <-joined:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the second certificate did not join the in-flight fetch")
+	}
 	close(release)
 
 	first := <-leader

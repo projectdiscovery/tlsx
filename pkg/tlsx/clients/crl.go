@@ -28,6 +28,9 @@ type crlCache struct {
 	byURL    map[string]*list.Element
 	inflight map[string]*crlFetch
 	limit    int
+	// onJoin, when set, runs as a waiter joins an in-flight fetch; tests use it
+	// to know the waiter is in the shared path
+	onJoin func()
 }
 
 type cachedCRL struct {
@@ -136,14 +139,21 @@ func (c *crlCache) fetchShared(check *revocationCheck, url string, requireVerifi
 	}
 	if call, ok := c.inflight[url]; ok {
 		c.mu.Unlock()
-		<-call.done
-		if errors.Is(call.err, errRevocationBudget) {
-			// the leader spent its own budget; this certificate has not
-			return c.fetchShared(check, url, requireVerified, retry)
+		if c.onJoin != nil {
+			c.onJoin()
 		}
-		if retry && call.err == nil && verifiedBy != nil && (call.crl == nil || !bytes.Equal(call.crl.verifiedBy, verifiedBy)) {
-			// the leader's copy was not checked against this certificate's issuer
+		<-call.done
+		unusable := call.err != nil && (errors.Is(call.err, errRevocationBudget) || errors.Is(call.err, errRevocationNoIssuer))
+		unverified := call.err == nil && verifiedBy != nil && (call.crl == nil || !bytes.Equal(call.crl.verifiedBy, verifiedBy))
+		if retry && (unusable || unverified) {
+			// the leader's result is not this certificate's answer, and this
+			// certificate has not fetched anything yet: fetch under its own
+			// check, once, so a succession of failed leaders cannot keep it
+			// waiting
 			return c.fetchShared(check, url, requireVerified, false)
+		}
+		if unverified {
+			return nil, errRevocationUnverifiedShared
 		}
 		return call.crl, call.err
 	}

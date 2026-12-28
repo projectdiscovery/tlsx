@@ -28,6 +28,11 @@ const maxOCSPResponse = 64 << 10
 
 var errRevocationBudget = errors.New("revocation check made too many requests")
 
+// errRevocationUnverifiedShared reports a CRL shared by another certificate
+// that does not meet this certificate's verification requirement, after this
+// certificate's own fetch had already been tried.
+var errRevocationUnverifiedShared = errors.New("shared CRL was not verified against this certificate's issuer")
+
 // errRevocationNoIssuer reports a CRL that could not be checked against the
 // issuer the certificate names, because no issuer certificate could be fetched.
 var errRevocationNoIssuer = errors.New("revocation check could not fetch the issuer of the CRL")
