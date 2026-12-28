@@ -54,6 +54,7 @@ func ConvertCertificateToResponse(options *clients.Options, hostname string, cer
 	clients.ReportSubjectAN(hostname, subjectAN, subjectANTotal)
 	response := &clients.CertificateResponse{
 		SubjectAN:          subjectAN,
+		SubjectANTruncated: subjectANTotal - len(subjectAN),
 		Emails:             cert.EmailAddresses,
 		NotBefore:          cert.NotBefore,
 		NotAfter:           cert.NotAfter,

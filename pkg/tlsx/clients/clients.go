@@ -344,6 +344,8 @@ type CertificateResponse struct {
 	SubjectOrg []string `json:"subject_org,omitempty"`
 	// SubjectAN is a list of Subject Alternative Names for the certificate
 	SubjectAN []string `json:"subject_an,omitempty"`
+	// SubjectANTruncated is how many subject alternative names were left out
+	SubjectANTruncated int `json:"subject_an_truncated,omitempty"`
 	// Domains is list of  deduplicated subject_cn + subject_an
 	Domains []string `json:"domains,omitempty"`
 	//Serial is the certificate serial number

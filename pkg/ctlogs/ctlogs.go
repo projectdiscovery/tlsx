@@ -456,10 +456,8 @@ func ConvertCertificateToResponseWithMeta(cert *x509.Certificate, sourceName str
 	if signatureAlgorithm == "" {
 		signatureAlgorithm = cert.SignatureAlgorithm.String()
 	}
-	subjectDN, subjectDNTotal := clients.BoundSubjectDN(cert.Subject.String())
-	clients.ReportSubjectDN(host, subjectDN, subjectDNTotal)
-	issuerDN, issuerDNTotal := clients.BoundSubjectDN(cert.Issuer.String())
-	clients.ReportIssuerDN(host, issuerDN, issuerDNTotal)
+	subjectDN := cert.Subject.String()
+	issuerDN := cert.Issuer.String()
 	certResp := &clients.CertificateResponse{
 		NotBefore:          cert.NotBefore,
 		NotAfter:           cert.NotAfter,
@@ -467,6 +465,7 @@ func ConvertCertificateToResponseWithMeta(cert *x509.Certificate, sourceName str
 		SubjectDN:          subjectDN,
 		SubjectCN:          cert.Subject.CommonName,
 		SubjectAN:          subjectAN,
+		SubjectANTruncated: subjectANTotal - len(subjectAN),
 		Serial:             cert.SerialNumber.String(),
 		IssuerDN:           issuerDN,
 		IssuerCN:           cert.Issuer.CommonName,

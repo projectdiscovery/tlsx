@@ -11,7 +11,6 @@ import (
 	"net"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/starttls"
@@ -26,18 +25,12 @@ import (
 // the certificate would otherwise decide how much memory and output a host
 // costs. Nothing that reads the certificate is bounded by this: the mismatch and
 // wildcard checks work on the parsed names, not on this list.
-const maxSubjectAN = 1000
+const maxSubjectAN = MaxSubjectAN
 
-// maxSubjectDN bounds the rendered subject and issuer names kept for one
-// certificate. A subject can carry thousands of components inside the 256 KiB a
-// TLS handshake allows, and the rendered name is printed for the host, so the
-// certificate would otherwise decide how much output a host costs. A name of a
-// few components is well under this.
-const maxSubjectDN = 512
-
-// maxCertificateList bounds the organization and email lists taken from one
-// certificate for the same reason. A certificate normally carries one or two.
-const maxCertificateList = 8
+// MaxSubjectAN is the number of subject alternative names kept for one
+// certificate. It is exported so a converter in another package is tested
+// against the same bound it applies.
+const MaxSubjectAN = 1000
 
 // BoundSubjectAN keeps the first maxSubjectAN names and reports how many the
 // certificate carries, so the caller can say what it left out.
@@ -54,60 +47,6 @@ func boundStrings(values []string, limit int) ([]string, int) {
 	kept := make([]string, limit)
 	copy(kept, values[:limit])
 	return kept, len(values)
-}
-
-// BoundSubjectDN keeps the first maxSubjectDN characters of a rendered
-// distinguished name and reports the length the name had, so the caller can say
-// what it left out. The cut falls on a component boundary when the name has one
-// before the bound, so a truncated name stays readable.
-func BoundSubjectDN(name string) (string, int) {
-	total := utf8.RuneCountInString(name)
-	if total <= maxSubjectDN {
-		return name, total
-	}
-	cut, kept, boundary := 0, 0, 0
-	for index, r := range name {
-		if kept == maxSubjectDN {
-			break
-		}
-		if r == ',' && !escapedAt(name, index) {
-			boundary = index + 1
-		}
-		cut = index + utf8.RuneLen(r)
-		kept++
-	}
-	if boundary > 0 && boundary <= cut {
-		cut = boundary
-	}
-	// Do not leave the backslash that escapes the next character at the end of
-	// the kept text: with no component boundary before the bound the cut can
-	// land right after it, and the rendered name would end in a broken escape.
-	if cut < len(name) && name[cut] == ',' && escapedAt(name, cut) {
-		cut--
-	}
-	return name[:cut], total
-}
-
-// escapedAt reports whether the byte at index is escaped by the backslash the
-// renderer puts before a comma inside a value.
-func escapedAt(name string, index int) bool {
-	backslashes := 0
-	for i := index - 1; i >= 0 && name[i] == '\\'; i-- {
-		backslashes++
-	}
-	return backslashes%2 == 1
-}
-
-// ReportSubjectDN says when a subject name was cut, counting the characters
-// kept rather than the bytes: a name in a multi-byte script has more bytes than
-// characters, and comparing bytes with the character total would hide the cut.
-func ReportSubjectDN(hostname, kept string, total int) {
-	reportCertificateField(hostname, "characters of subject name", utf8.RuneCountInString(kept), total)
-}
-
-// ReportIssuerDN is ReportSubjectDN for the issuer name.
-func ReportIssuerDN(hostname, kept string, total int) {
-	reportCertificateField(hostname, "characters of issuer name", utf8.RuneCountInString(kept), total)
 }
 
 // ReportSubjectAN says when a certificate named more subject alternative names
@@ -140,15 +79,12 @@ func Convertx509toResponse(options *Options, hostname string, cert *x509.Certifi
 	subjectAN = append(subjectAN, IPAddressesToStrings(cert.IPAddresses)...)
 	subjectAN, subjectANTotal := BoundSubjectAN(subjectAN)
 	ReportSubjectAN(hostname, subjectAN, subjectANTotal)
-	emails, emailsTotal := boundStrings(cert.EmailAddresses, maxCertificateList)
-	ReportCertificateField(hostname, "email addresses", len(emails), emailsTotal)
-	subjectOrg, subjectOrgTotal := boundStrings(cert.Subject.Organization, maxCertificateList)
-	ReportCertificateField(hostname, "subject organization names", len(subjectOrg), subjectOrgTotal)
-	issuerOrg, issuerOrgTotal := boundStrings(cert.Issuer.Organization, maxCertificateList)
-	ReportCertificateField(hostname, "issuer organization names", len(issuerOrg), issuerOrgTotal)
-	var issuerDNTotal, subjectDNTotal int
+	emails := cert.EmailAddresses
+	subjectOrg := cert.Subject.Organization
+	issuerOrg := cert.Issuer.Organization
 	response := &CertificateResponse{
 		SubjectAN:          subjectAN,
+		SubjectANTruncated: subjectANTotal - len(subjectAN),
 		Emails:             emails,
 		NotBefore:          cert.NotBefore,
 		NotAfter:           cert.NotAfter,
@@ -171,10 +107,8 @@ func Convertx509toResponse(options *Options, hostname string, cert *x509.Certifi
 		PublicKeyAlgorithm: AlgorithmName(cert.PublicKeyAlgorithm),
 		PublicKeyBits:      PublicKeyBits(cert.PublicKey),
 	}
-	response.IssuerDN, issuerDNTotal = BoundSubjectDN(ParseASN1DNSequenceWithZpkixOrDefault(cert.RawIssuer, cert.Issuer.String()))
-	ReportIssuerDN(hostname, response.IssuerDN, issuerDNTotal)
-	response.SubjectDN, subjectDNTotal = BoundSubjectDN(ParseASN1DNSequenceWithZpkixOrDefault(cert.RawSubject, cert.Subject.String()))
-	ReportSubjectDN(hostname, response.SubjectDN, subjectDNTotal)
+	response.IssuerDN = ParseASN1DNSequenceWithZpkixOrDefault(cert.RawIssuer, cert.Issuer.String())
+	response.SubjectDN = ParseASN1DNSequenceWithZpkixOrDefault(cert.RawSubject, cert.Subject.String())
 	if showcert {
 		response.Certificate = PemEncode(cert.Raw)
 	}
