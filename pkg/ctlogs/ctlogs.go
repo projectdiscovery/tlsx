@@ -461,7 +461,7 @@ func ConvertCertificateToResponseWithMeta(cert *x509.Certificate, sourceName str
 		SubjectDN:          cert.Subject.String(),
 		SubjectCN:          cert.Subject.CommonName,
 		SubjectAN:          subjectAN,
-		Serial:             cert.SerialNumber.String(),
+		Serial:             clients.FormatToSerialNumber(cert.SerialNumber),
 		IssuerDN:           cert.Issuer.String(),
 		IssuerCN:           cert.Issuer.CommonName,
 		Expired:            cert.NotAfter.Before(now),

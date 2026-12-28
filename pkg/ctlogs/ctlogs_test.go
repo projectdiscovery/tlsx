@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/projectdiscovery/tlsx/pkg/tlsx/clients"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -242,7 +243,9 @@ func TestCertificateResponseFields(t *testing.T) {
 	assert.False(t, certResp.SelfSigned)  // Should be false since AuthorityKeyId != SubjectKeyId
 	assert.True(t, certResp.WildCardCert) // Should be true due to *.test.example.com
 	assert.False(t, certResp.Expired)
-	assert.NotEmpty(t, certResp.Serial)
+	assert.Equal(t, "07:5B:CD:15", certResp.Serial)
+	scanned := clients.Convertx509toResponse(&clients.Options{}, "test.example.com", cert, false)
+	assert.Equal(t, scanned.Serial, certResp.Serial, "a scan reports the same serial")
 	assert.NotEmpty(t, certResp.SubjectDN)
 	assert.NotEmpty(t, certResp.IssuerDN)
 	assert.NotEmpty(t, certResp.FingerprintHash.MD5)
