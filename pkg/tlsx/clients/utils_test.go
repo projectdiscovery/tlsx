@@ -2,6 +2,8 @@ package clients
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"sync"
 	"testing"
@@ -48,4 +50,29 @@ func TestGetConnDoesNotMutateOptions(t *testing.T) {
 	wg.Wait()
 
 	require.Zero(t, options.Timeout, "GetConn must not write the default timeout into shared options")
+}
+
+func TestIsClientCertRequired(t *testing.T) {
+	alert := func(description string) error {
+		return fmt.Errorf("handshake: %w", &net.OpError{Op: "remote error", Err: errors.New("tls: " + description)})
+	}
+	tests := []struct {
+		name      string
+		err       error
+		requested bool
+		want      bool
+	}{
+		{"handshake failure after a certificate request", alert("handshake failure"), true, true},
+		{"handshake failure without a certificate request", alert("handshake failure"), false, false},
+		{"bad certificate", alert("bad certificate"), false, true},
+		{"certificate required", alert("certificate required"), false, true},
+		{"other alert after a certificate request", alert("internal error"), true, false},
+		{"own error after a certificate request", errors.New("tls: handshake failure"), true, false},
+		{"no error", nil, true, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, IsClientCertRequired(tt.err, tt.requested))
+		})
+	}
 }

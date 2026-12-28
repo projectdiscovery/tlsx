@@ -57,11 +57,13 @@ func Wrap(err1 errorutil.Error, err2 errorutil.Error) errorutil.Error { //nolint
 }
 
 var certRequiredAlerts = []string{
+	"SSL alert number 40",  // handshake_failure, the answer up to TLS 1.2 (RFC 5246, section 7.4.6)
 	"SSL alert number 42",  // bad_certificate
 	"SSL alert number 116", // certificate_required
 }
 
-// isClientCertRequired checks openssl output to see if the error is due to a client certificate being required by the server
+// isClientCertRequired checks openssl output to see if the error is due to a client certificate being required by the server.
+// It is only meaningful once the server has sent its own certificate: before that, a handshake failure has other causes.
 func isClientCertRequired(data string) bool {
 	for _, line := range strings.Split(data, "\n") {
 		for _, alert := range certRequiredAlerts {

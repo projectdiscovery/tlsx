@@ -143,6 +143,7 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 	keyLog := &supportedgroups.KeyLogCapture{}
 	config = config.Clone()
 	config.KeyLogWriter = keyLog
+	certRequested := recordCertRequest(config)
 	conn := tls.Client(observedConn, config)
 
 	// Some TLS servers accept the TCP connection but never
@@ -163,7 +164,7 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 		return nil, errorutil.NewWithTag("ctls", "timeout while attempting handshake").Wrap(ctx.Err()) //nolint
 	case err = <-errChan:
 		if err != nil {
-			if clients.IsClientCertRequiredError(err) {
+			if clients.IsClientCertRequired(err, *certRequested) {
 				clientCertRequired = true
 			} else {
 				_ = rawConn.Close()
@@ -331,6 +332,7 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 
 		cfg := baseCfg.Clone()
 		cfg.CipherSuites = []uint16{tlsCiphers[v]}
+		certRequested := recordCertRequest(cfg)
 		conn := tls.Client(baseConn, cfg)
 		defer conn.Close() //nolint:errcheck
 
@@ -344,7 +346,8 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 			_ = baseConn.Close()
 			<-errChan //nolint:errcheck
 		case err := <-errChan:
-			if err == nil {
+			// a server asking for a client certificate has already chosen the cipher
+			if err == nil || clients.IsClientCertRequired(err, *certRequested) {
 				ciphersuite := conn.ConnectionState().CipherSuite
 				mu.Lock()
 				enumeratedCiphers = append(enumeratedCiphers, tls.CipherSuiteName(ciphersuite))
@@ -421,13 +424,14 @@ func (c *Client) negotiatesGroup(parent context.Context, hostname, ip, port stri
 	if err != nil {
 		return false
 	}
+	certRequested := recordCertRequest(config)
 	conn := tls.Client(rawConn, config)
 	defer func() {
 		_ = conn.Close()
 	}()
 
 	// a server asking for a client certificate has already completed the key exchange
-	if err := conn.HandshakeContext(ctx); err != nil && !clients.IsClientCertRequiredError(err) {
+	if err := conn.HandshakeContext(ctx); err != nil && !clients.IsClientCertRequired(err, *certRequested) {
 		return false
 	}
 	return conn.ConnectionState().CurveID == config.CurvePreferences[0]
@@ -483,4 +487,16 @@ func (c *Client) getConfig(hostname, ip, port string, options clients.ConnectOpt
 		return nil, errorutil.NewWithTag("ctls", "cipher enum with version %v not implemented", options.VersionTLS) //nolint
 	}
 	return config, nil
+}
+
+// recordCertRequest makes config note whether the server asks for a client
+// certificate. The result may be read once the handshake has returned.
+func recordCertRequest(config *tls.Config) *bool {
+	requested := false
+	config.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+		requested = true
+		// an empty certificate sends none, as without this callback
+		return &tls.Certificate{}, nil
+	}
+	return &requested
 }

@@ -35,6 +35,9 @@ func New(options *clients.Options) (*Client, error) {
 	if options != nil && options.Proxy != "" {
 		return nil, ErrProxyNotSupported
 	}
+	if options != nil && len(options.ALPN) > 0 {
+		return nil, ErrALPNNotSupported
+	}
 	c := &Client{
 		dialer:  options.Fastdialer,
 		options: options,
