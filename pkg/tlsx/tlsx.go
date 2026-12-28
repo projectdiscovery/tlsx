@@ -2,6 +2,8 @@ package tlsx
 
 import (
 	"context"
+	"errors"
+	"net"
 	"sort"
 	"strconv"
 	"sync"
@@ -183,6 +185,20 @@ func (s *Service) ConnectWithOptionsContext(ctx context.Context, host, ip, port 
 
 // Connect connects to the input with custom options. A Context set in options
 // bounds the connection, as ConnectWithOptionsContext does.
+
+// isTimeout reports whether an attempt failed by running out of time rather
+// than by an answer that could differ on the next attempt.
+func isTimeout(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
 func (s *Service) ConnectWithOptions(host, ip, port string, options clients.ConnectOptions) (*clients.Response, error) {
 	var resp *clients.Response
 	var err error
@@ -212,6 +228,12 @@ func (s *Service) ConnectWithOptions(host, ip, port string, options clients.Conn
 			}
 			if resp, err = s.client.ConnectWithOptions(host, ip, port, options); resp != nil {
 				err = nil
+				break
+			}
+			// A handshake that ran out of time is not going to answer on the
+			// next attempt with the same budget, so retrying it only multiplies
+			// what a silent host costs the scan.
+			if isTimeout(err) {
 				break
 			}
 		}
