@@ -83,7 +83,7 @@ func (service *CTLogsService) initializeSources() error {
 	if err != nil {
 		return fmt.Errorf("failed to build CT log list request: %w", err)
 	}
-	resp, err := service.httpClient().Do(req)
+	resp, err := service.listHTTPClient().Do(req)
 	if err != nil {
 		return fmt.Errorf("failed to fetch CT log list: %w", err)
 	}
@@ -154,6 +154,15 @@ func (service *CTLogsService) initializeSources() error {
 	return nil
 }
 
+// listHTTPClient returns the client the log list is fetched with. The list is
+// one large document and its request carries a 30 second budget, which the
+// per-log client's 10 second timeout would cut short.
+func (s *CTLogsService) listHTTPClient() *http.Client {
+	client := newServiceHTTPClient(s.options)
+	client.Timeout = 30 * time.Second
+	return client
+}
+
 // httpClient returns the client this service fetches with, building one from
 // the service options when it was constructed without New.
 func (s *CTLogsService) httpClient() *http.Client {
@@ -175,6 +184,11 @@ func newServiceHTTPClient(options ServiceOptions) *http.Client {
 		MaxIdleConns:        16,
 		MaxIdleConnsPerHost: 4,
 		IdleConnTimeout:     30 * time.Second,
+	}
+	if options.DialContext == nil {
+		// without a scan dialer the standard transport was in use, which takes
+		// the proxy from the environment; keep that
+		transport.Proxy = http.ProxyFromEnvironment
 	}
 	return &http.Client{
 		Timeout:   10 * time.Second,

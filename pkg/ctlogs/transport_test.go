@@ -66,3 +66,21 @@ func TestServiceHTTPClientStopsReadingAnOversizedBody(t *testing.T) {
 		t.Fatalf("read %d bytes past a 4096 byte bound", len(body))
 	}
 }
+
+// Without a scan dialer the standard transport was in use, and it takes the
+// proxy from the environment. The CT fetches have to keep doing that.
+func TestServiceHTTPClientKeepsEnvironmentProxies(t *testing.T) {
+	options := defaultServiceOptions()
+	transport := newServiceHTTPClient(options).Transport.(*boundedTransport).base.(*http.Transport)
+	if transport.Proxy == nil {
+		t.Fatal("the client without a scan dialer ignores the environment proxy")
+	}
+
+	WithDialContext(func(ctx context.Context, network, address string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, address)
+	})(&options)
+	transport = newServiceHTTPClient(options).Transport.(*boundedTransport).base.(*http.Transport)
+	if transport.Proxy != nil {
+		t.Fatal("the client with a scan dialer would chain the environment proxy after it")
+	}
+}
