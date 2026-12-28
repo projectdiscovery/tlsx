@@ -312,6 +312,11 @@ func (r *Runner) executeCTLogsMode() error {
 
 	// Verbosity & certificate inclusion follow existing flags
 	svcOpts = append(svcOpts, ctlogs.WithVerbose(r.options.Verbose))
+	// the log list and every log fetch leave through the dialer the scan was
+	// started with, so -proxy covers this mode too
+	if r.fastDialer != nil {
+		svcOpts = append(svcOpts, ctlogs.WithDialContext(r.fastDialer.Dial))
+	}
 	if r.options.Cert {
 		svcOpts = append(svcOpts, ctlogs.WithCert(true))
 	}
