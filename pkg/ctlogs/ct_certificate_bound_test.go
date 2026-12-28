@@ -42,9 +42,9 @@ func TestConvertCertificateToResponseBoundsCertificateFields(t *testing.T) {
 
 	response := ConvertCertificateToResponseWithMeta(cert, "test-log", false, &EntryMeta{})
 	require.NotNil(t, response)
-	require.LessOrEqual(t, len(response.CertificateResponse.SubjectDN), 512)
-	require.LessOrEqual(t, len(response.CertificateResponse.IssuerDN), 512)
+	require.LessOrEqual(t, len(response.SubjectDN), 512)
+	require.LessOrEqual(t, len(response.IssuerDN), 512)
 	kept, _ := clients.BoundSubjectAN(cert.DNSNames)
-	require.Len(t, response.CertificateResponse.SubjectAN, len(kept), "the names kept are the bound's worth")
-	require.Less(t, len(response.CertificateResponse.SubjectAN), len(cert.DNSNames), "the list was cut")
+	require.Len(t, response.SubjectAN, len(kept), "the names kept are the bound's worth")
+	require.Less(t, len(response.SubjectAN), len(cert.DNSNames), "the list was cut")
 }
