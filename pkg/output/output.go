@@ -66,6 +66,9 @@ func New(options *clients.Options) (Writer, error) {
 
 // Write writes the event to file and/or screen.
 func (w *StandardWriter) Write(event *clients.Response) error {
+	w.outputMutex.Lock()
+	defer w.outputMutex.Unlock()
+
 	var data []byte
 	var err error
 
@@ -83,8 +86,6 @@ func (w *StandardWriter) Write(event *clients.Response) error {
 		return nil
 	}
 
-	w.outputMutex.Lock()
-	defer w.outputMutex.Unlock()
 	_, _ = os.Stdout.Write(data)
 	_, _ = os.Stdout.Write([]byte("\n"))
 	if w.outputFile != nil {

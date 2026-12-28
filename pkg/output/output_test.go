@@ -1,6 +1,11 @@
 package output
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/clients"
@@ -165,4 +170,40 @@ func TestStandardWriter_formatStandardPrefixWithProbes(t *testing.T) {
 			require.Equal(t, tt.want, string(out))
 		})
 	}
+}
+
+func TestStandardWriterDedupesDomainsAcrossConcurrentWrites(t *testing.T) {
+	globalDedupe.Clear()
+	t.Cleanup(func() { globalDedupe.Clear() })
+
+	outPath := filepath.Join(t.TempDir(), "out.txt")
+	writer, err := New(&clients.Options{DisplayDns: true, OutputFile: outPath})
+	require.NoError(t, err)
+
+	domains := make([]string, 0, 200)
+	for i := 0; i < 200; i++ {
+		domains = append(domains, fmt.Sprintf("host%d.example.com", i))
+	}
+
+	const workers = 16
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			if err := writer.Write(&clients.Response{CertificateResponse: &clients.CertificateResponse{Domains: domains}}); err != nil {
+				t.Errorf("write failed: %v", err)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	require.NoError(t, writer.Close())
+
+	data, err := os.ReadFile(outPath)
+	require.NoError(t, err)
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	require.Len(t, lines, len(domains))
 }
