@@ -56,13 +56,14 @@ func TestBoundNameLeavesNoDanglingEscape(t *testing.T) {
 }
 
 // A parsed name can carry a byte that is not valid UTF-8, and the cut has to
-// fall on a boundary of the bytes that are there.
+// fall on a boundary of the bytes that are there rather than on a width the
+// byte would have had if it were a valid rune. The invalid byte sits inside the
+// kept prefix on purpose: the expected text keeps it.
 func TestBoundNameCutsAnInvalidByteOnItsOwnBoundary(t *testing.T) {
-	name := "CN=" + strings.Repeat("a", 509) + "\xffx"
+	name := "CN=" + strings.Repeat("a", 508) + "\xff" + "x"
 	kept, total := BoundName(name)
 	require.Greater(t, total, MaxNameLength)
-	require.True(t, utf8.ValidString(kept), "the kept name is a valid prefix of the bytes")
-	require.LessOrEqual(t, len(kept), len(name))
+	require.Equal(t, name[:MaxNameLength], kept, "the cut keeps the invalid byte and stops at 512 bytes")
 }
 
 func TestBoundNameListKeepsTheFirstValues(t *testing.T) {
