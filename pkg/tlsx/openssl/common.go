@@ -20,6 +20,7 @@ var (
 	ErrNotAvailable      = errorutils.NewWithTag("openssl", "executable not installed or in PATH")                    //nolint
 	ErrNoSession         = errorutils.NewWithTag("openssl", "session not created/found")                              //nolint
 	ErrProxyNotSupported = errorutils.NewWithTag("openssl", "socks5 proxy is not supported by the openssl scan mode") //nolint
+	ErrALPNNotSupported  = errorutils.NewWithTag("openssl", "alpn is not supported by the openssl scan mode")         //nolint
 )
 
 var (

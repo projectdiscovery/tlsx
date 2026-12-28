@@ -328,16 +328,28 @@ func FormatToSerialNumber(serialNumber *big.Int) string {
 
 // IsClientCertRequiredError checks if the error is due to a client certificate being required by the server
 func IsClientCertRequiredError(err error) bool {
-	nerr := &net.OpError{}
-	if errors.As(err, &nerr) && nerr.Op == "remote error" {
-		rErr := nerr.Err.Error()
-		rErr = strings.TrimPrefix(rErr, "tls: ")
-		switch rErr {
-		case "bad certificate":
-			return true
-		case "certificate required":
-			return true
-		}
+	switch remoteAlert(err) {
+	case "bad certificate", "certificate required":
+		return true
 	}
 	return false
+}
+
+// IsClientCertRequired reports whether a handshake failed because the server
+// requires a client certificate. certRequested tells whether the server asked
+// for one. Up to TLS 1.2 a server answers a missing certificate with a
+// handshake failure alert (RFC 5246, section 7.4.6), which has other causes
+// too, so it only counts after such a request.
+func IsClientCertRequired(err error, certRequested bool) bool {
+	return IsClientCertRequiredError(err) || (certRequested && remoteAlert(err) == "handshake failure")
+}
+
+// remoteAlert returns the description of the TLS alert the server ended the
+// handshake with, or an empty string for any other error.
+func remoteAlert(err error) string {
+	nerr := &net.OpError{}
+	if errors.As(err, &nerr) && nerr.Op == "remote error" {
+		return strings.TrimPrefix(nerr.Err.Error(), "tls: ")
+	}
+	return ""
 }
