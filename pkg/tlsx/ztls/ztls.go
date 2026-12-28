@@ -154,10 +154,11 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 	var clientCertRequired bool
 
 	// new tls connection
+	certRequested := recordCertRequest(config)
 	tlsConn := tls.Client(conn, config)
 	err = c.tlsHandshakeWithTimeout(tlsConn, conn, ctx)
 	if err != nil {
-		if clients.IsClientCertRequiredError(err) {
+		if clients.IsClientCertRequired(err, *certRequested) {
 			clientCertRequired = true
 		} else {
 			_ = tlsConn.Close()
@@ -299,6 +300,7 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 
 		cfg := baseCfg.Clone()
 		cfg.CipherSuites = []uint16{ztlsCiphers[v]}
+		certRequested := recordCertRequest(cfg)
 		tlsConn := tls.Client(baseConn, cfg)
 		defer tlsConn.Close() //nolint:errcheck
 
@@ -312,7 +314,8 @@ func (c *Client) EnumerateCiphers(hostname, ip, port string, options clients.Con
 			_ = baseConn.Close()
 			<-errChan //nolint:errcheck
 		case err := <-errChan:
-			if err == nil {
+			// a server asking for a client certificate has already chosen the cipher
+			if err == nil || clients.IsClientCertRequired(err, *certRequested) {
 				hl := tlsConn.GetHandshakeLog()
 				if hl != nil && hl.ServerHello != nil {
 					mu.Lock()
@@ -422,4 +425,16 @@ func (c *Client) tlsHandshakeWithTimeout(tlsConn *tls.Conn, rawConn net.Conn, ct
 	case err := <-errChan:
 		return err
 	}
+}
+
+// recordCertRequest makes config note whether the server asks for a client
+// certificate. The result may be read once the handshake has returned.
+func recordCertRequest(config *tls.Config) *bool {
+	requested := false
+	config.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+		requested = true
+		// an empty certificate sends none, as without this callback
+		return &tls.Certificate{}, nil
+	}
+	return &requested
 }

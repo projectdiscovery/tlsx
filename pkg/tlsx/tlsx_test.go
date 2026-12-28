@@ -210,3 +210,94 @@ func TestConnectGroupEnum(t *testing.T) {
 		}
 	}
 }
+
+func TestALPNRejectsOpenSSLAndAutoFallback(t *testing.T) {
+	dialer, err := fastdialer.NewDialer(fastdialer.DefaultOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dialer.Close()
+
+	t.Run("openssl scan mode rejects ALPN", func(t *testing.T) {
+		if !openssl.IsAvailable() {
+			t.Skip("openssl binary not available")
+		}
+		service, err := tlsx.New(&clients.Options{
+			ScanMode:   "openssl",
+			ALPN:       []string{"h2"},
+			Fastdialer: dialer,
+		})
+		if err == nil {
+			t.Fatalf("expected error for openssl scan mode with ALPN, got service %+v", service)
+		}
+		if !errors.Is(err, openssl.ErrALPNNotSupported) {
+			t.Fatalf("expected ErrALPNNotSupported, got %v", err)
+		}
+	})
+
+	t.Run("auto mode does not fall back to openssl on ALPN mismatch", func(t *testing.T) {
+		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+		server.TLS = &ctls.Config{NextProtos: []string{"http/1.1"}}
+		server.StartTLS()
+		defer server.Close()
+
+		u, err := url.Parse(server.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		host := u.Hostname()
+
+		service, err := tlsx.New(&clients.Options{
+			ScanMode:    "auto",
+			ALPN:        []string{"h2"},
+			ProbeStatus: true,
+			Retries:     1,
+			Timeout:     5,
+			Fastdialer:  dialer,
+		})
+		if err != nil {
+			t.Fatalf("unexpected tlsx.New error: %v", err)
+		}
+
+		resp, err := service.ConnectWithOptions(host, host, u.Port(), clients.ConnectOptions{})
+		if err == nil {
+			t.Fatalf("expected handshake error on ALPN mismatch, got response with tls_connection=%q probe_status=%v alpn=%q", resp.TLSConnection, resp.ProbeStatus, resp.ALPN)
+		}
+		if resp == nil || resp.ProbeStatus {
+			t.Fatalf("expected failed probe response with ProbeStatus=false, got %+v", resp)
+		}
+	})
+
+	t.Run("auto mode negotiates supported ALPN", func(t *testing.T) {
+		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+		server.TLS = &ctls.Config{NextProtos: []string{"h2", "http/1.1"}}
+		server.StartTLS()
+		defer server.Close()
+
+		u, err := url.Parse(server.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		host := u.Hostname()
+
+		service, err := tlsx.New(&clients.Options{
+			ScanMode:    "auto",
+			ALPN:        []string{"h2"},
+			ProbeStatus: true,
+			Retries:     1,
+			Timeout:     5,
+			Fastdialer:  dialer,
+		})
+		if err != nil {
+			t.Fatalf("unexpected tlsx.New error: %v", err)
+		}
+
+		resp, err := service.ConnectWithOptions(host, host, u.Port(), clients.ConnectOptions{})
+		if err != nil {
+			t.Fatalf("unexpected connect error: %v", err)
+		}
+		if !resp.ProbeStatus || resp.ALPN != "h2" {
+			t.Fatalf("expected ProbeStatus=true and ALPN=h2, got ProbeStatus=%v ALPN=%q", resp.ProbeStatus, resp.ALPN)
+		}
+	})
+}
