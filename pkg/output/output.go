@@ -6,12 +6,14 @@ import (
 	"net"
 	"os"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"unicode"
 
 	jsoniter "github.com/json-iterator/go"
 	"github.com/logrusorgru/aurora"
+	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/clients"
 	"github.com/projectdiscovery/utils/errkit" //nolint
 	mapsutil "github.com/projectdiscovery/utils/maps"
@@ -114,6 +116,22 @@ func (w *StandardWriter) formatJSON(output *clients.Response) ([]byte, error) {
 	return jsoniter.Marshal(output)
 }
 
+// maxPrintedDomains bounds the domains -dns prints for one host. A certificate
+// can carry a thousand names and one line is printed for each of them, so the
+// certificate would otherwise decide how much output one input line produces.
+// The response keeps every domain, so the JSON output and the checks that read
+// it are unchanged.
+const maxPrintedDomains = 100
+
+// domainNotice says how many domains were left out of the printed list. It is
+// empty when nothing was left out.
+func domainNotice(host string, listed, printed int) string {
+	if listed <= printed {
+		return ""
+	}
+	return fmt.Sprintf("%s: certificate lists %d domains, showing the first %d", host, listed, printed)
+}
+
 // formatStandard formats the output for standard client formatting
 func (w *StandardWriter) formatStandard(output *clients.Response) ([]byte, error) {
 	if output == nil {
@@ -132,13 +150,31 @@ func (w *StandardWriter) formatStandard(output *clients.Response) ([]byte, error
 		if failed {
 			return nil, nil
 		}
-		for _, hname := range cert.Domains {
+		// The names are sorted so the same certificate prints the same lines in
+		// the same order on every run, and so the bound below always keeps the
+		// same ones.
+		domains := make([]string, len(cert.Domains))
+		copy(domains, cert.Domains)
+		sort.Strings(domains)
+
+		kept := make([]string, 0, len(domains))
+		for _, hname := range domains {
 			if _, ok := globalDedupe.Get(hname); ok {
 				continue
 			}
 			_ = globalDedupe.Set(hname, struct{}{})
+			kept = append(kept, hname)
+		}
+		printed := kept
+		if len(printed) > maxPrintedDomains {
+			printed = printed[:maxPrintedDomains]
+		}
+		for _, hname := range printed {
 			builder.WriteString(sanitizeOutputText(hname))
 			builder.WriteString("\n")
+		}
+		if notice := domainNotice(output.Host, len(kept), len(printed)); notice != "" {
+			gologger.Info().Msg(notice)
 		}
 		outputdata := builder.Bytes()
 		return outputdata, nil
