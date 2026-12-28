@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"math/big"
 	"net"
@@ -273,6 +274,36 @@ func TestCertificateToResponseAlgorithms(t *testing.T) {
 	assert.Equal(t, "ECDSA", response.PublicKeyAlgorithm)
 	assert.Equal(t, 256, response.PublicKeyBits)
 	assert.Equal(t, "ECDSA-SHA256", response.SignatureAlgorithm)
+}
+
+func TestCertificateToResponseNamesLikeScan(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject: pkix.Name{
+			CommonName:   "ctlogs.test",
+			Organization: []string{"Example Org"},
+			ExtraNames:   []pkix.AttributeTypeAndValue{{Type: asn1.ObjectIdentifier{2, 5, 4, 15}, Value: "Private Organization"}},
+		},
+		NotBefore: time.Now().Add(-time.Hour),
+		NotAfter:  time.Now().Add(time.Hour),
+		DNSNames:  []string{"ctlogs.test"},
+	}
+	issuer := &x509.Certificate{Subject: pkix.Name{CommonName: "Example CA", Organization: []string{"Example Org"}}}
+	der, err := x509.CreateCertificate(rand.Reader, template, issuer, &key.PublicKey, key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+
+	response := ConvertCertificateToResponse(cert, "Test Log Source", false)
+	require.NotNil(t, response)
+	assert.Equal(t, "businessCategory=Private Organization, CN=ctlogs.test, O=Example Org", response.SubjectDN)
+	assert.Equal(t, "CN=Example CA, O=Example Org", response.IssuerDN)
+
+	scanned := clients.Convertx509toResponse(&clients.Options{}, "ctlogs.test", cert, false)
+	assert.Equal(t, scanned.SubjectDN, response.SubjectDN, "a scan reports the same subject")
+	assert.Equal(t, scanned.IssuerDN, response.IssuerDN, "a scan reports the same issuer")
 }
 
 func TestCertificateToResponseSubjectANIncludesIPAddresses(t *testing.T) {
