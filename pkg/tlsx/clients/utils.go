@@ -27,26 +27,66 @@ import (
 // wildcard checks work on the parsed names, not on this list.
 const maxSubjectAN = 1000
 
+// maxSubjectDN bounds the rendered subject and issuer names kept for one
+// certificate. A subject can carry thousands of components inside the 256 KiB a
+// TLS handshake allows, and the rendered name is printed for the host, so the
+// certificate would otherwise decide how much output a host costs. A name of a
+// few components is well under this.
+const maxSubjectDN = 512
+
+// maxCertificateList bounds the organization and email lists taken from one
+// certificate for the same reason. A certificate normally carries one or two.
+const maxCertificateList = 8
+
 // BoundSubjectAN keeps the first maxSubjectAN names and reports how many the
 // certificate carries, so the caller can say what it left out.
 func BoundSubjectAN(names []string) ([]string, int) {
-	if len(names) <= maxSubjectAN {
-		return names, len(names)
+	return boundStrings(names, maxSubjectAN)
+}
+
+func boundStrings(values []string, limit int) ([]string, int) {
+	if len(values) <= limit {
+		return values, len(values)
 	}
-	// a copy, so the names left out are not kept alive by the slice's backing
+	// a copy, so the values left out are not kept alive by the slice's backing
 	// array
-	kept := make([]string, maxSubjectAN)
-	copy(kept, names[:maxSubjectAN])
-	return kept, len(names)
+	kept := make([]string, limit)
+	copy(kept, values[:limit])
+	return kept, len(values)
+}
+
+// BoundSubjectDN keeps the first maxSubjectDN characters of a rendered
+// distinguished name and reports the length the name had, so the caller can say
+// what it left out. The cut falls on a component boundary when the name has one
+// before the bound, so a truncated name stays readable.
+func BoundSubjectDN(name string) (string, int) {
+	if len(name) <= maxSubjectDN {
+		return name, len(name)
+	}
+	cut := maxSubjectDN
+	if index := strings.LastIndexByte(name[:cut], ','); index > 0 {
+		cut = index + 1
+	}
+	return strings.ToValidUTF8(name[:cut], ""), len(name)
 }
 
 // ReportSubjectAN says when a certificate named more subject alternative names
 // than are kept, so a truncated list is never mistaken for the whole one.
 func ReportSubjectAN(hostname string, kept []string, total int) {
-	if total <= len(kept) {
+	reportCertificateField(hostname, "subject alternative names", len(kept), total)
+}
+
+// ReportCertificateField says when a certificate carried more of a field than
+// is kept, so a truncated value is never mistaken for the whole one.
+func ReportCertificateField(hostname, field string, kept, total int) {
+	reportCertificateField(hostname, field, kept, total)
+}
+
+func reportCertificateField(hostname, field string, kept, total int) {
+	if total <= kept {
 		return
 	}
-	gologger.Info().Msgf("%s: certificate carries %d subject alternative names, showing the first %d", hostname, total, len(kept))
+	gologger.Info().Msgf("%s: certificate carries %d %s, showing the first %d", hostname, total, field, kept)
 }
 
 func Convertx509toResponse(options *Options, hostname string, cert *x509.Certificate, showcert bool) *CertificateResponse {
@@ -60,9 +100,16 @@ func Convertx509toResponse(options *Options, hostname string, cert *x509.Certifi
 	subjectAN = append(subjectAN, IPAddressesToStrings(cert.IPAddresses)...)
 	subjectAN, subjectANTotal := BoundSubjectAN(subjectAN)
 	ReportSubjectAN(hostname, subjectAN, subjectANTotal)
+	emails, emailsTotal := boundStrings(cert.EmailAddresses, maxCertificateList)
+	ReportCertificateField(hostname, "email addresses", len(emails), emailsTotal)
+	subjectOrg, subjectOrgTotal := boundStrings(cert.Subject.Organization, maxCertificateList)
+	ReportCertificateField(hostname, "subject organization names", len(subjectOrg), subjectOrgTotal)
+	issuerOrg, issuerOrgTotal := boundStrings(cert.Issuer.Organization, maxCertificateList)
+	ReportCertificateField(hostname, "issuer organization names", len(issuerOrg), issuerOrgTotal)
+	var issuerDNTotal, subjectDNTotal int
 	response := &CertificateResponse{
 		SubjectAN:          subjectAN,
-		Emails:             cert.EmailAddresses,
+		Emails:             emails,
 		NotBefore:          cert.NotBefore,
 		NotAfter:           cert.NotAfter,
 		Expired:            IsExpired(cert.NotAfter),
@@ -71,10 +118,10 @@ func Convertx509toResponse(options *Options, hostname string, cert *x509.Certifi
 		Revoked:            IsTLSRevoked(options, cert),
 		WildCardCert:       IsWildCardCert(domainNames),
 		IssuerCN:           cert.Issuer.CommonName,
-		IssuerOrg:          cert.Issuer.Organization,
+		IssuerOrg:          issuerOrg,
 		SignatureAlgorithm: signatureAlgorithmName(cert),
 		SubjectCN:          cert.Subject.CommonName,
-		SubjectOrg:         cert.Subject.Organization,
+		SubjectOrg:         subjectOrg,
 		FingerprintHash: CertificateResponseFingerprintHash{
 			MD5:    MD5Fingerprint(cert.Raw),
 			SHA1:   SHA1Fingerprint(cert.Raw),
@@ -84,8 +131,10 @@ func Convertx509toResponse(options *Options, hostname string, cert *x509.Certifi
 		PublicKeyAlgorithm: AlgorithmName(cert.PublicKeyAlgorithm),
 		PublicKeyBits:      PublicKeyBits(cert.PublicKey),
 	}
-	response.IssuerDN = ParseASN1DNSequenceWithZpkixOrDefault(cert.RawIssuer, cert.Issuer.String())
-	response.SubjectDN = ParseASN1DNSequenceWithZpkixOrDefault(cert.RawSubject, cert.Subject.String())
+	response.IssuerDN, issuerDNTotal = BoundSubjectDN(ParseASN1DNSequenceWithZpkixOrDefault(cert.RawIssuer, cert.Issuer.String()))
+	ReportCertificateField(hostname, "characters of issuer name", len(response.IssuerDN), issuerDNTotal)
+	response.SubjectDN, subjectDNTotal = BoundSubjectDN(ParseASN1DNSequenceWithZpkixOrDefault(cert.RawSubject, cert.Subject.String()))
+	ReportCertificateField(hostname, "characters of subject name", len(response.SubjectDN), subjectDNTotal)
 	if showcert {
 		response.Certificate = PemEncode(cert.Raw)
 	}
