@@ -245,7 +245,7 @@ func TestIsTLSRevokedBoundsRedirects(t *testing.T) {
 	revoked, ok := isRevokedByCRL(cert, now)
 	require.False(t, revoked)
 	require.False(t, ok, "a fetch that cannot be completed leaves the status unknown")
-	require.LessOrEqual(t, atomic.LoadInt64(&requests), int64(maxRevocationFetches), "every redirect was charged against the budget")
+	require.Equal(t, int64(maxRevocationRedirects), atomic.LoadInt64(&requests), "the redirect cap bounds the whole exchange, and it sits below the fetch budget here")
 }
 
 // A CRL whose signature cannot be checked because the budget refused the issuer
