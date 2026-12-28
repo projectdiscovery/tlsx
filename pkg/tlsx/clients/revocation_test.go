@@ -420,3 +420,48 @@ func TestIsTLSRevokedDoesNotUseACRLWhoseIssuerItCannotFetch(t *testing.T) {
 	require.False(t, revoked, "a CRL signed by another CA reported this certificate revoked")
 	require.False(t, ok, "the signature could not be checked, so the status is unknown")
 }
+
+// The cache is keyed by distribution-point URL, and a URL can serve a CRL
+// signed by any CA: a CRL checked against one issuer must not satisfy another
+// certificate's check, or a CRL signed by another CA decides its status.
+func TestIsTLSRevokedDoesNotReuseACRLVerifiedByAnotherIssuer(t *testing.T) {
+	now := time.Now()
+	_, caX, keyX := testCA(t, now)
+	_, caY, keyY := testCA(t, now)
+	require.NotEqual(t, caX.Raw, caY.Raw)
+	crlDER, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+		Number:     big.NewInt(1),
+		ThisUpdate: now.Add(-time.Hour),
+		NextUpdate: now.Add(time.Hour),
+		RevokedCertificateEntries: []x509.RevocationListEntry{
+			{SerialNumber: big.NewInt(7), RevocationTime: now.Add(-time.Hour)},
+		},
+	}, caX, keyX)
+	require.NoError(t, err)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/x.der":
+			_, _ = w.Write(caX.Raw)
+		case "/y.der":
+			_, _ = w.Write(caY.Raw)
+		default:
+			_, _ = w.Write(crlDER)
+		}
+	}))
+	defer server.Close()
+
+	distributionPoint := fmt.Sprintf("%s/crl/%d", server.URL, now.UnixNano())
+	// the first certificate names the CA that signed the CRL, so its check
+	// verifies the signature and caches the result against that issuer
+	first := testLeaf(t, caX, keyX, now, []string{distributionPoint}, nil, server.URL+"/x.der")
+	revoked, ok := isRevokedByCRL(first, now)
+	require.True(t, revoked, "the CRL is signed by this certificate's issuer and lists its serial")
+	require.True(t, ok)
+
+	// the second names another issuer, and the cached CRL is not its own
+	second := testLeaf(t, caY, keyY, now, []string{distributionPoint}, nil, server.URL+"/y.der")
+	revoked, ok = isRevokedByCRL(second, now)
+	require.False(t, revoked, "a CRL verified by another issuer decided this certificate's status")
+	require.False(t, ok, "the signature was not checked against this certificate's issuer")
+}
