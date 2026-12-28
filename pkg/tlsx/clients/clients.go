@@ -11,7 +11,9 @@ import (
 	"encoding/pem"
 	"math"
 	"net"
+	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/cloudflare/cfssl/log"
@@ -675,9 +677,39 @@ func ParseASN1DNSequenceWithZpkix(data []byte) string {
 	return dnParsedString
 }
 
+// revocationTimeout bounds a revocation fetch.
+const revocationTimeout = 5 * time.Second
+
+// revocationDialer is the dialer revocation fetches use. A certificate chooses
+// the URLs they fetch, so they have to leave the way the scan leaves: through the
+// proxy and the resolvers the scan was given, not straight from this machine.
+var revocationDialer atomic.Pointer[fastdialer.Dialer]
+
+// SetRevocationDialer sets the dialer revocation fetches use. A process runs one
+// scan's settings, which is what the shared cfssl client already assumes.
+func SetRevocationDialer(dialer *fastdialer.Dialer) {
+	revocationDialer.Store(dialer)
+}
+
+// revocationTransport returns the transport revocation fetches use: the scan's
+// dialer when one is set, so its proxy and resolvers apply, and a plain dialer
+// with the same bound otherwise.
+func revocationTransport() *http.Transport {
+	return &http.Transport{
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			if dialer := revocationDialer.Load(); dialer != nil {
+				return dialer.Dial(ctx, network, address)
+			}
+			return (&net.Dialer{Timeout: revocationTimeout}).DialContext(ctx, network, address)
+		},
+		TLSHandshakeTimeout: revocationTimeout,
+	}
+}
+
 func init() {
 	// assign default values to cfssl
 	log.Level = log.LevelError
 	revoke.HTTPClient = retryablehttp.DefaultClient()
-	revoke.HTTPClient.Timeout = time.Duration(5) * time.Second
+	revoke.HTTPClient.Timeout = revocationTimeout
+	revoke.HTTPClient.Transport = revocationTransport()
 }

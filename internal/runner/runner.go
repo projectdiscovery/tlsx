@@ -122,6 +122,9 @@ func New(options *clients.Options) (*Runner, error) {
 	}
 	runner.fastDialer = fastDialer
 	runner.options.Fastdialer = fastDialer
+	// a certificate chooses the URLs revocation fetches, so they leave the way
+	// the scan leaves: through this dialer's proxy and resolvers
+	clients.SetRevocationDialer(fastDialer)
 
 	dnsOptions := dnsx.DefaultOptions
 	dnsOptions.MaxRetries = runner.options.Retries
