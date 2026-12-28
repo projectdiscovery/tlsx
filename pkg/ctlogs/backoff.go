@@ -40,6 +40,15 @@ func NewBackoff(base, max time.Duration) Backoff {
 // Next returns the duration to wait for the current attempt and increments the
 // internal attempt counter.
 func (b *Backoff) Next() time.Duration {
+    if b.base <= 0 {
+        b.base = 500 * time.Millisecond
+    }
+    if b.max <= 0 {
+        b.max = 60 * time.Second
+    }
+    if b.factor <= 0 {
+        b.factor = 2.0
+    }
     // Calculate exponential; cap at max.
     d := float64(b.base) * math.Pow(b.factor, float64(b.attempt))
     if d > float64(b.max) {
@@ -51,9 +60,11 @@ func (b *Backoff) Next() time.Duration {
     if b.jitter {
         // +/- 50% jitter
         jitter := dur / 2
-        dur = dur - jitter + time.Duration(rand.Int63n(int64(jitter*2)))
-        if dur > b.max {
-            dur = b.max
+        if jitter > 0 {
+            dur = dur - jitter + time.Duration(rand.Int63n(int64(jitter*2)))
+            if dur > b.max {
+                dur = b.max
+            }
         }
     }
     return dur
