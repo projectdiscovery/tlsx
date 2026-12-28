@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/ocsp"
@@ -55,6 +56,42 @@ func newRevocationCheck(options *Options, cert *x509.Certificate, now time.Time)
 	return &revocationCheck{cert: cert, now: now, client: revocationClientFor(options)}
 }
 
+// maxCachedIssuers bounds the issuer certificates kept by URL. A scan sees a
+// handful of CAs, and this keeps a long scan from growing the map without end.
+const maxCachedIssuers = 1024
+
+// issuerCache keeps fetched issuer certificates by URL, so the certificates of
+// one CA share one fetch instead of causing one each.
+type issuerCache struct {
+	mu    sync.Mutex
+	byURL map[string]*x509.Certificate
+}
+
+var issuers = &issuerCache{byURL: map[string]*x509.Certificate{}}
+
+// cachedIssuer returns the issuer certificate already fetched from a URL.
+func cachedIssuer(target string) *x509.Certificate {
+	issuers.mu.Lock()
+	defer issuers.mu.Unlock()
+	return issuers.byURL[target]
+}
+
+// storeIssuer keeps an issuer certificate fetched from a URL for the next
+// certificate that names it.
+func storeIssuer(target string, issuer *x509.Certificate) {
+	if issuer == nil {
+		return
+	}
+	issuers.mu.Lock()
+	defer issuers.mu.Unlock()
+	if len(issuers.byURL) >= maxCachedIssuers {
+		if _, ok := issuers.byURL[target]; !ok {
+			return
+		}
+	}
+	issuers.byURL[target] = issuer
+}
+
 // spend charges one request against the certificate's budget.
 func (c *revocationCheck) spend() error {
 	if c.fetches >= maxRevocationFetches {
@@ -74,6 +111,13 @@ func (c *revocationCheck) issuerFor() (*x509.Certificate, error) {
 	}
 	c.issuerChecked = true
 	for _, issuerURL := range c.cert.IssuingCertificateURL {
+		// an issuer already fetched for another certificate under the same CA is
+		// the same certificate, and a scan of many hosts under one CA should not
+		// pay one fetch per host for it
+		if cached := cachedIssuer(issuerURL); cached != nil {
+			c.issuer = cached
+			return cached, nil
+		}
 		body, err := c.get(issuerURL)
 		if err != nil {
 			if errors.Is(err, errRevocationBudget) {
@@ -87,6 +131,7 @@ func (c *revocationCheck) issuerFor() (*x509.Certificate, error) {
 		}
 		if issuer, err := x509.ParseCertificate(body); err == nil {
 			c.issuer = issuer
+			storeIssuer(issuerURL, issuer)
 			return issuer, nil
 		}
 	}
