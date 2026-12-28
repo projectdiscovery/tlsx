@@ -73,11 +73,11 @@ func TestOpenSSLChainLengthIsBounded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(response.Chain) > clients.MaxChainCertificates {
-		t.Errorf("openssl backend converted %d chain certificates, want at most %d", len(response.Chain), clients.MaxChainCertificates)
+	if got, want := len(response.Chain), clients.MaxChainCertificates; got != want {
+		t.Errorf("backend kept %d chain certificates, want exactly %d", got, want)
 	}
-	if got, want := len(response.Chain)+response.ChainTruncated, presented-1; got != want {
-		t.Errorf("chain reports %d converted plus %d truncated, want %d presented", len(response.Chain), response.ChainTruncated, want)
+	if got, want := response.ChainTruncated, presented-1-clients.MaxChainCertificates; got != want {
+		t.Errorf("backend reports %d truncated, want %d", got, want)
 	}
 }
 
@@ -133,7 +133,15 @@ func TestOpenSSLChainKeepsRepeatedCertificates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := len(response.Chain)+response.ChainTruncated, 3; got != want {
-		t.Errorf("server presented 3 chain certificates, backend reports %d records plus %d truncated", len(response.Chain), response.ChainTruncated)
+	if got, want := len(response.Chain), 3; got != want {
+		t.Fatalf("backend kept %d chain records, want 3: the presented chain was leaf, a, a, b", got)
+	}
+	if got, want := response.ChainTruncated, 0; got != want {
+		t.Errorf("backend reports %d truncated, want 0: all three chain certificates fit below the cap", got)
+	}
+	for i, want := range []string{"02", "02", "03"} {
+		if got := response.Chain[i].Serial; got != want {
+			t.Errorf("record %d has serial %s, want %s: the repeats and the order the server sent must survive", i, got, want)
+		}
 	}
 }
