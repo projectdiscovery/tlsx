@@ -72,7 +72,7 @@ func New(options *clients.Options) (Writer, error) {
 		outputMutex: &sync.Mutex{},
 		options:     options,
 	}
-	if options.CTLogs && options.DisplayDns {
+	if options.CTLogs && options.DisplayDns && !options.JSON {
 		writer.streamDedupe = boom.NewInverseBloomFilter(streamDedupeSize)
 	}
 	return writer, nil
