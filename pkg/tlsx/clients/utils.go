@@ -26,7 +26,7 @@ const MaxChainCertificates = 10
 
 // BoundChainCertificates returns the certificates from chain that fit under
 // MaxChainCertificates, and how many were left out.
-func BoundChainCertificates(chain []*x509.Certificate) ([]*x509.Certificate, int) {
+func BoundChainCertificates[T any](chain []T) ([]T, int) {
 	if len(chain) <= MaxChainCertificates {
 		return chain, 0
 	}

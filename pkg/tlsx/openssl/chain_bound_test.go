@@ -24,6 +24,9 @@ import (
 // chain it reports has to stop at the same number of certificates as the ctls
 // client, whatever the server presents.
 func TestOpenSSLChainLengthIsBounded(t *testing.T) {
+	if !openssl.IsAvailable() {
+		t.Skip("openssl executable not installed")
+	}
 	const presented = 40
 	chain := make([][]byte, 0, presented)
 	var leafKey *ecdsa.PrivateKey
@@ -87,6 +90,9 @@ func TestOpenSSLChainLengthIsBounded(t *testing.T) {
 // prints all three, so the openssl backend must not quietly deduplicate them
 // away and then report no truncation.
 func TestOpenSSLChainKeepsRepeatedCertificates(t *testing.T) {
+	if !openssl.IsAvailable() {
+		t.Skip("openssl executable not installed")
+	}
 	mk := func(serial int64) ([]byte, *ecdsa.PrivateKey) {
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		if err != nil {
