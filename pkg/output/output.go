@@ -124,12 +124,14 @@ func (w *StandardWriter) formatJSON(output *clients.Response) ([]byte, error) {
 const maxPrintedDomains = 100
 
 // domainNotice says how many domains were left out of the printed list. It is
-// empty when nothing was left out.
-func domainNotice(host string, listed, printed int) string {
-	if listed <= printed {
+// empty when nothing was left out. The count is of the domains this run had not
+// printed before, which is what the printed list is drawn from: a name another
+// host already printed is not one of them.
+func domainNotice(host string, unprinted, printed int) string {
+	if unprinted <= printed {
 		return ""
 	}
-	return fmt.Sprintf("%s: certificate lists %d domains, showing the first %d", host, listed, printed)
+	return fmt.Sprintf("%s: certificate lists %d domains not printed before, showing the first %d", host, unprinted, printed)
 }
 
 // formatStandard formats the output for standard client formatting
@@ -157,12 +159,20 @@ func (w *StandardWriter) formatStandard(output *clients.Response) ([]byte, error
 		copy(domains, cert.Domains)
 		sort.Strings(domains)
 
+		// A name is recorded as printed only once it is printed: a name the
+		// bound leaves out stays available to a later host that lists it, which
+		// is what happened before the bound existed. The set covers the names of
+		// this response, so a name repeated inside one certificate prints once.
+		seen := make(map[string]struct{}, len(domains))
 		kept := make([]string, 0, len(domains))
 		for _, hname := range domains {
+			if _, ok := seen[hname]; ok {
+				continue
+			}
+			seen[hname] = struct{}{}
 			if _, ok := globalDedupe.Get(hname); ok {
 				continue
 			}
-			_ = globalDedupe.Set(hname, struct{}{})
 			kept = append(kept, hname)
 		}
 		printed := kept
@@ -170,6 +180,7 @@ func (w *StandardWriter) formatStandard(output *clients.Response) ([]byte, error
 			printed = printed[:maxPrintedDomains]
 		}
 		for _, hname := range printed {
+			_ = globalDedupe.Set(hname, struct{}{})
 			builder.WriteString(sanitizeOutputText(hname))
 			builder.WriteString("\n")
 		}
