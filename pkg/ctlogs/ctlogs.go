@@ -351,8 +351,7 @@ func (service *CTLogsService) processEntry(source *CTLogSource, entry *ct.LogEnt
 	}
 
 	// Build uniqueness key and check deduper
-	uniqKey := cert.Issuer.String() + cert.SerialNumber.String()
-	duplicate := service.deduper.TestAndAdd([]byte(uniqKey))
+	duplicate := service.deduper.TestAndAdd([]byte(certificateKey(cert)))
 
 	service.totalCert.Add(1)
 	if duplicate {
@@ -386,6 +385,17 @@ func (service *CTLogsService) processEntry(source *CTLogSource, entry *ct.LogEnt
 	}
 
 	return nil
+}
+
+// certificateKey builds the dedupe key of a certificate from its issuer name
+// and serial number. Each part carries its own length, so two different
+// certificates cannot produce the same key by running into each other:
+// issuer "CN=Ex1" with serial 23 and issuer "CN=Ex12" with serial 3 used to
+// both give "CN=Ex123" and one of them was dropped as a duplicate.
+func certificateKey(cert *x509.Certificate) string {
+	issuer := cert.Issuer.String()
+	serial := cert.SerialNumber.String()
+	return fmt.Sprintf("%d:%s:%d:%s", len(issuer), issuer, len(serial), serial)
 }
 
 // formatSourceID converts a CT log source name to an ID format
