@@ -278,7 +278,7 @@ func TestHTTPGetRejectsOversizedBody(t *testing.T) {
 	}))
 	defer server.Close()
 
-	_, err := httpGet(server.URL)
+	_, err := newRevocationCheck(nil, &x509.Certificate{}, time.Now()).get(server.URL)
 	require.Error(t, err)
 }
 

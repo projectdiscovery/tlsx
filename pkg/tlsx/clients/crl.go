@@ -252,9 +252,3 @@ func fetchCRL(check *revocationCheck, distributionPoint string, requireVerified 
 	}
 	return crl, nil
 }
-
-// httpGet fetches one URL with a fresh budget, for callers outside a
-// certificate's check.
-func httpGet(target string) ([]byte, error) {
-	return newRevocationCheck(nil, &x509.Certificate{}, time.Now()).get(target)
-}
