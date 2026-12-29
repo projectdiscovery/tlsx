@@ -186,26 +186,14 @@ func (s *Service) ConnectWithOptionsContext(ctx context.Context, host, ip, port 
 // isDeadline reports whether an attempt failed because the time it was given
 // ran out, rather than by an answer that could differ on the next attempt.
 //
-// Only a deadline counts. A dial that times out is left to the retries: a lost
-// SYN can clear on the next attempt, while a handshake that used its whole
-// budget against the same server will not. The error is walked because the
-// backends wrap it, and a wrapper hides the underlying net.Error from
-// errors.As while keeping the deadline matchable.
+// A host that stayed silent for the whole timeout will stay silent for the next
+// attempt with the same budget, so retrying only multiplies what it costs the
+// scan. That holds whichever step hit the deadline: the dial and the handshake
+// share the same budget, and fastdialer gives the dial its own timeout context,
+// so both arrive as a deadline. Failures that can differ between attempts (a
+// refused or reset connection, a DNS answer) keep the configured attempts.
 func isDeadline(err error) bool {
-	for e := err; e != nil; {
-		if errors.Is(e, context.DeadlineExceeded) || errors.Is(e, os.ErrDeadlineExceeded) {
-			return true
-		}
-		switch wrapped := e.(type) {
-		case interface{ Unwrap() error }:
-			e = wrapped.Unwrap()
-		case interface{ Cause() error }:
-			e = wrapped.Cause()
-		default:
-			return false
-		}
-	}
-	return false
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded)
 }
 
 // Connect connects to the input with custom options. A Context set in options
