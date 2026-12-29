@@ -3,7 +3,7 @@ package tlsx
 import (
 	"context"
 	"errors"
-	"net"
+	"os"
 	"sort"
 	"strconv"
 	"sync"
@@ -183,17 +183,29 @@ func (s *Service) ConnectWithOptionsContext(ctx context.Context, host, ip, port 
 	return s.ConnectWithOptions(host, ip, port, options)
 }
 
-// isTimeout reports whether an attempt failed by running out of time rather
-// than by an answer that could differ on the next attempt.
-func isTimeout(err error) bool {
-	if err == nil {
-		return false
+// isDeadline reports whether an attempt failed because the time it was given
+// ran out, rather than by an answer that could differ on the next attempt.
+//
+// Only a deadline counts. A dial that times out is left to the retries: a lost
+// SYN can clear on the next attempt, while a handshake that used its whole
+// budget against the same server will not. The error is walked because the
+// backends wrap it, and a wrapper hides the underlying net.Error from
+// errors.As while keeping the deadline matchable.
+func isDeadline(err error) bool {
+	for e := err; e != nil; {
+		if errors.Is(e, context.DeadlineExceeded) || errors.Is(e, os.ErrDeadlineExceeded) {
+			return true
+		}
+		switch wrapped := e.(type) {
+		case interface{ Unwrap() error }:
+			e = wrapped.Unwrap()
+		case interface{ Cause() error }:
+			e = wrapped.Cause()
+		default:
+			return false
+		}
 	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return true
-	}
-	var netErr net.Error
-	return errors.As(err, &netErr) && netErr.Timeout()
+	return false
 }
 
 // Connect connects to the input with custom options. A Context set in options
@@ -232,7 +244,7 @@ func (s *Service) ConnectWithOptions(host, ip, port string, options clients.Conn
 			// A handshake that ran out of time is not going to answer on the
 			// next attempt with the same budget, so retrying it only multiplies
 			// what a silent host costs the scan.
-			if isTimeout(err) {
+			if isDeadline(err) {
 				break
 			}
 		}

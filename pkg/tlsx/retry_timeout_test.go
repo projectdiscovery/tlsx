@@ -2,10 +2,13 @@ package tlsx
 
 import (
 	"errors"
+	"fmt"
+	"os"
 	"sync/atomic"
 	"testing"
 
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/clients"
+	errorutil "github.com/projectdiscovery/utils/errors"
 )
 
 // timeoutErr is a net.Error that reports a timeout, the way a handshake that
@@ -38,7 +41,9 @@ func (s *stubClient) SupportedTLSCiphers() ([]string, error)  { return nil, nil 
 // retry: the host did not answer inside the timeout, and asking it again with
 // the same budget only multiplies the cost of the scan.
 func TestTimeoutIsNotRetried(t *testing.T) {
-	stub := &stubClient{err: timeoutErr{}}
+	// the backends wrap the handshake error, and a wrapper hides the net.Error
+	// from errors.As while keeping the deadline matchable
+	stub := &stubClient{err: errorutil.NewWithTag("tlsx", "handshake").Wrap(fmt.Errorf("read tcp: %w", os.ErrDeadlineExceeded))}
 	service := &Service{client: stub, scanMode: "ctls", options: &clients.Options{Retries: 3, Timeout: 1}}
 	if _, err := service.ConnectWithOptions("example.test", "", "443", clients.ConnectOptions{}); err == nil {
 		t.Fatal("expected the timeout to be reported")
@@ -58,5 +63,18 @@ func TestOtherFailuresAreStillRetried(t *testing.T) {
 	}
 	if got := stub.attempts.Load(); got != 3 {
 		t.Errorf("a refused connection was attempted %d times, want 3", got)
+	}
+}
+
+// A dial that times out is not a handshake that used its budget: a lost SYN can
+// clear on the next attempt, so the configured attempts stay.
+func TestDialTimeoutIsStillRetried(t *testing.T) {
+	stub := &stubClient{err: errorutil.NewWithTag("tlsx", "dial").Wrap(timeoutErr{})}
+	service := &Service{client: stub, scanMode: "ctls", options: &clients.Options{Retries: 3, Timeout: 1}}
+	if _, err := service.ConnectWithOptions("example.test", "", "443", clients.ConnectOptions{}); err == nil {
+		t.Fatal("expected the timeout to be reported")
+	}
+	if got := stub.attempts.Load(); got != 3 {
+		t.Errorf("a dial timeout was attempted %d times, want 3", got)
 	}
 }
