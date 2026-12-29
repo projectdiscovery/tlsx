@@ -14,14 +14,6 @@ import (
 	errorutil "github.com/projectdiscovery/utils/errors" //nolint:staticcheck // the ctls backend wraps with this package
 )
 
-// timeoutErr is a net.Error that reports a timeout, the way a handshake that
-// never gets an answer does.
-type timeoutErr struct{}
-
-func (timeoutErr) Error() string   { return "i/o timeout" }
-func (timeoutErr) Timeout() bool   { return true }
-func (timeoutErr) Temporary() bool { return true }
-
 // stubClient counts the attempts the retry loop makes. errs, when set, is the
 // error for each attempt in order; a nil entry answers instead of failing.
 type stubClient struct {
