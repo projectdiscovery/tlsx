@@ -29,6 +29,14 @@ func TestBoundSubjectAN(t *testing.T) {
 	require.Equal(t, names[:maxSubjectAN], kept, "the names kept are the ones the certificate lists first")
 	require.Equal(t, maxSubjectAN, cap(kept), "the kept list does not hold on to the names it left out")
 
+	// capacity alone would also pass for a three-index slice of the original
+	// array, so the kept list is shown to be its own: writing to the input does
+	// not reach it
+	first := kept[0]
+	names[0] = "changed.example.com"
+	require.Equal(t, first, kept[0], "the kept list does not share storage with the names it was given")
+	names[0] = first
+
 	short := names[:10]
 	kept, total = BoundSubjectAN(short)
 	require.Equal(t, short, kept, "a certificate under the bound is untouched")
