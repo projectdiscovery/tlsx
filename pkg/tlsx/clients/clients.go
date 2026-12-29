@@ -6,16 +6,17 @@ import (
 	"crypto/md5"
 	"crypto/sha1"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"math"
 	"net"
+	"net/http"
 	"strings"
 	"time"
 
-	"github.com/cloudflare/cfssl/log"
-	"github.com/cloudflare/cfssl/revoke"
 	"github.com/logrusorgru/aurora"
 	zasn1 "github.com/zmap/zcrypto/encoding/asn1"
 	zpkix "github.com/zmap/zcrypto/x509/pkix"
@@ -25,7 +26,6 @@ import (
 	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/goflags"
 	"github.com/projectdiscovery/gologger"
-	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/projectdiscovery/tlsx/assets"
 	stringsutil "github.com/projectdiscovery/utils/strings"
 	ztls "github.com/zmap/zcrypto/tls"
@@ -138,9 +138,9 @@ type Options struct {
 	Untrusted bool
 	// MisMatched displays if the cert is mismatched
 	MisMatched bool
-	// Revoked enables certificate revocation checks (CRL/OCSP via cfssl).
-	// Off by default: enabling this downloads full CRLs and can consume large
-	// amounts of memory under high concurrency.
+	// Revoked enables certificate revocation checks (CRL/OCSP).
+	// Off by default: enabling this downloads CRLs the certificates name, and
+	// the fetches are charged against a per-certificate budget.
 	Revoked bool
 	// HardFail defines Revoke status when there are parse failures or other errors
 	// If HardFail is true then on any error certificate is considered as revoked
@@ -504,24 +504,15 @@ func IsTLSRevoked(options *Options, cert *x509.Certificate) bool {
 	if !options.Revoked || cert == nil {
 		return options.HardFail
 	}
-	now := time.Now()
-	revoked, ok := isRevokedByCRL(cert, now)
+	check := newRevocationCheck(options, cert, time.Now())
+	revoked, ok := check.crl()
 	if !ok {
 		return options.HardFail
 	}
 	if revoked {
 		return true
 	}
-	// cfssl checks OCSP only: without distribution points it fetches no CRL,
-	// so it adds nothing to its CRL cache, which is never pruned. It also
-	// reports every certificate outside its validity period as revoked without
-	// checking. Validity is reported separately, so give it a copy that is
-	// always within its validity period.
-	current := *cert
-	current.NotBefore, current.NotAfter = now.Add(-time.Hour), now.Add(time.Hour)
-	current.CRLDistributionPoints = nil
-
-	revoked, ok = revoke.VerifyCertificate(&current)
+	revoked, ok = check.ocsp()
 	if !ok {
 		return options.HardFail
 	}
@@ -675,9 +666,81 @@ func ParseASN1DNSequenceWithZpkix(data []byte) string {
 	return dnParsedString
 }
 
-func init() {
-	// assign default values to cfssl
-	log.Level = log.LevelError
-	revoke.HTTPClient = retryablehttp.DefaultClient()
-	revoke.HTTPClient.Timeout = time.Duration(5) * time.Second
+// revocationTimeout bounds a revocation fetch.
+const revocationTimeout = 5 * time.Second
+
+// revocationTransport returns the transport revocation fetches use. The dialer
+// comes from the options of the check that caused the fetch, so a certificate's
+// URLs leave the way the scan leaves, through the proxy and the resolvers it was
+// given, and a library caller that set its own dialer keeps it. The rest keeps
+// the settings of the retryable client the fetches used before it: the
+// environment's proxy unless the scan sets both options.Proxy and
+// options.Fastdialer, no connection reuse, a 4 KB bound on response headers and
+// no verification of an https server, since the CRL and OCSP signatures are
+// what is checked.
+func revocationTransport(options *Options) *http.Transport {
+	route := routeOf(options)
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			if route.dialer != nil {
+				return route.dialer.Dial(ctx, network, address)
+			}
+			return (&net.Dialer{Timeout: revocationTimeout}).DialContext(ctx, network, address)
+		},
+		TLSHandshakeTimeout:    revocationTimeout,
+		TLSClientConfig:        &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS10}, //nolint:gosec
+		MaxResponseHeaderBytes: 4096,
+		// a scan fetches from one origin per host, so there is nothing to reuse,
+		// and idle connections to origins a certificate named would pile up
+		DisableKeepAlives: true,
+	}
+	if route.environmentProxy {
+		transport.Proxy = http.ProxyFromEnvironment
+	}
+	return transport
+}
+
+// revocationRoute is the way a scan's revocation fetches leave: its dialer and
+// whether the environment's proxy applies.
+type revocationRoute struct {
+	dialer           *fastdialer.Dialer
+	environmentProxy bool
+}
+
+func routeOf(options *Options) revocationRoute {
+	if options == nil {
+		return revocationRoute{environmentProxy: true}
+	}
+	return revocationRoute{
+		dialer:           options.Fastdialer,
+		environmentProxy: options.Proxy == "" || options.Fastdialer == nil,
+	}
+}
+
+// revocationClientFor returns the client one check fetches with, built from the
+// options the check was started with.
+func revocationClientFor(options *Options) *http.Client {
+	return &http.Client{
+		Timeout:       revocationTimeout,
+		Transport:     revocationTransport(options),
+		CheckRedirect: chargeRevocationRedirect,
+	}
+}
+
+// maxRevocationRedirects bounds the redirects one fetch follows, on top of the
+// certificate's fetch budget, which every redirect is charged to.
+const maxRevocationRedirects = 5
+
+// revocationCheckKey carries a certificate's fetch budget through a request, so
+// a redirect it follows is charged to the certificate that caused it.
+type revocationCheckKey struct{}
+
+func chargeRevocationRedirect(request *http.Request, via []*http.Request) error {
+	if len(via) >= maxRevocationRedirects {
+		return errors.New("too many redirects")
+	}
+	if check, ok := request.Context().Value(revocationCheckKey{}).(*revocationCheck); ok && check != nil {
+		return check.spend()
+	}
+	return nil
 }

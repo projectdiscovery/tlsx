@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cloudflare/cfssl/revoke"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -36,17 +35,17 @@ func TestCRLCacheEvictsLeastRecentlyUsed(t *testing.T) {
 
 	cache.put(testCRL("a", later, 1, 2))
 	cache.put(testCRL("b", later, 3, 4))
-	require.NotNil(t, cache.get("a", now), "a is now the most recently used")
+	require.NotNil(t, cache.get("a", now, nil), "a is now the most recently used")
 	cache.put(testCRL("c", later, 5, 6))
 
-	assert.Nil(t, cache.get("b", now), "b was the least recently used and must be dropped")
-	assert.NotNil(t, cache.get("a", now))
-	assert.NotNil(t, cache.get("c", now))
+	assert.Nil(t, cache.get("b", now, nil), "b was the least recently used and must be dropped")
+	assert.NotNil(t, cache.get("a", now, nil))
+	assert.NotNil(t, cache.get("c", now, nil))
 	assert.Equal(t, 6, cache.entries)
 
 	cache.put(testCRL("too-big", later, 1, 2, 3, 4, 5, 6, 7, 8))
-	assert.NotNil(t, cache.get("too-big", now), "a CRL larger than the limit is kept alone")
-	assert.Nil(t, cache.get("a", now))
+	assert.NotNil(t, cache.get("too-big", now, nil), "a CRL larger than the limit is kept alone")
+	assert.Nil(t, cache.get("a", now, nil))
 	assert.Equal(t, 9, cache.entries)
 
 	cache.put(testCRL("too-big", later, 7))
@@ -55,14 +54,14 @@ func TestCRLCacheEvictsLeastRecentlyUsed(t *testing.T) {
 	cache.put(testCRL("a", later, 7))
 	assert.Equal(t, 4, cache.entries)
 
-	assert.Nil(t, cache.get("a", later), "a CRL past its next update is dropped")
+	assert.Nil(t, cache.get("a", later, nil), "a CRL past its next update is dropped")
 	assert.Equal(t, 2, cache.entries)
 
 	empty := newCRLCache(2)
 	empty.put(testCRL("empty-1", later))
 	empty.put(testCRL("empty-2", later))
 	empty.put(testCRL("empty-3", later))
-	assert.Nil(t, empty.get("empty-1", now), "CRLs without revoked serials count toward the limit")
+	assert.Nil(t, empty.get("empty-1", now, nil), "CRLs without revoked serials count toward the limit")
 	assert.Equal(t, 2, empty.entries)
 }
 
@@ -133,7 +132,6 @@ func TestIsTLSRevokedKeepsBoundedCRLs(t *testing.T) {
 	}
 	assert.Equal(t, int32(leaves), fetches.Load(), "each CRL is fetched once while it is cached")
 	assert.Equal(t, limit, crls.entries, "only the most recently used CRLs are kept")
-	assert.Empty(t, revoke.CRLSet, "cfssl must not keep a copy of any CRL")
 
 	assert.True(t, IsTLSRevoked(options, leaf(0, 102)), "an evicted CRL is fetched again")
 	assert.Equal(t, int32(leaves+1), fetches.Load())
@@ -181,7 +179,7 @@ func TestIsTLSRevokedRejectsCRLNotSignedByIssuer(t *testing.T) {
 	}
 	assert.False(t, IsTLSRevoked(&Options{Revoked: true}, cert))
 	assert.True(t, IsTLSRevoked(&Options{Revoked: true, HardFail: true}, cert), "a CRL from another CA leaves the status unknown")
-	assert.Nil(t, crls.get(server.URL+"/other.crl", now), "a rejected CRL is not cached")
+	assert.Nil(t, crls.get(server.URL+"/other.crl", now, nil), "a rejected CRL is not cached")
 }
 
 func testCAAndCRL(t *testing.T, now time.Time, serials ...int64) ([]byte, []byte) {
@@ -280,7 +278,7 @@ func TestHTTPGetRejectsOversizedBody(t *testing.T) {
 	}))
 	defer server.Close()
 
-	_, err := httpGet(server.URL)
+	_, err := newRevocationCheck(nil, &x509.Certificate{}, time.Now()).get(server.URL)
 	require.Error(t, err)
 }
 

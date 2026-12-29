@@ -122,7 +122,6 @@ func New(options *clients.Options) (*Runner, error) {
 	}
 	runner.fastDialer = fastDialer
 	runner.options.Fastdialer = fastDialer
-
 	dnsOptions := dnsx.DefaultOptions
 	dnsOptions.MaxRetries = runner.options.Retries
 	dnsOptions.Hostsfile = true
