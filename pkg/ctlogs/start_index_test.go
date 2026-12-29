@@ -40,3 +40,18 @@ func TestInitLogSourceCustomStartIndexKeys(t *testing.T) {
 		})
 	}
 }
+
+func TestInitLogSourceWithoutCustomStartIndex(t *testing.T) {
+	const treeSize = 10
+	srv := newShortPageLog(t, generateCertDER(t, "example.com"), treeSize, treeSize)
+	svc := &CTLogsService{options: defaultServiceOptions()}
+	WithCustomStartIndex("google_argon2023_log", 7)(&svc.options)
+
+	source, err := svc.initLogSource(context.Background(), CTLogInfo{URL: srv.URL, Description: "Google 'Xenon2023' log"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if source.LastSize != treeSize {
+		t.Fatalf("start index = %d, want the current end of the log, %d", source.LastSize, treeSize)
+	}
+}
