@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"strconv"
@@ -47,7 +48,8 @@ type Runner struct {
 	options      *clients.Options
 	dnsclient    *dnsx.DNSX
 	ptrclient    *dnsx.DNSX // set only with -rev-ptr-sni
-	pdcpWriter   *pdcp.UploadWriter
+	pdcpWriter   uploadCloser
+	proxyClient  *http.Client
 }
 
 // New creates a new runner from provided configuration options
@@ -71,17 +73,6 @@ func New(options *clients.Options) (*Runner, error) {
 	if options.Version {
 		gologger.Info().Msgf("Current version: %s", version)
 		return nil, nil
-	}
-
-	if !options.DisableUpdateCheck {
-		latestVersion, err := updateutils.GetToolVersionCallback("tlsx", version)()
-		if err != nil {
-			if options.Verbose {
-				gologger.Error().Msgf("tlsx version check failed: %v", err.Error())
-			}
-		} else {
-			gologger.Info().Msgf("Current tlsx version %v %v", version, updateutils.GetVersionDescription(version, latestVersion))
-		}
 	}
 
 	runner := &Runner{options: options}
@@ -122,6 +113,22 @@ func New(options *clients.Options) (*Runner, error) {
 	}
 	runner.fastDialer = fastDialer
 	runner.options.Fastdialer = fastDialer
+
+	// the version check and the cloud upload are not scans, but they leave from
+	// this machine too, so a scan behind -proxy keeps them on the proxy
+	if options.Proxy != "" {
+		// the idle timeout is the one the upload's previous default transport
+		// had, so a scan that is done does not keep proxied sockets around
+		runner.proxyClient = &http.Client{Transport: &http.Transport{
+			DialContext:     fastDialer.Dial,
+			IdleConnTimeout: 90 * time.Second,
+		}}
+	}
+	proxyClient := runner.proxyClient
+
+	if !options.DisableUpdateCheck {
+		checkVersion(proxyClient, options.Verbose)
+	}
 
 	dnsOptions := dnsx.DefaultOptions
 	dnsOptions.MaxRetries = runner.options.Retries
@@ -164,7 +171,7 @@ func New(options *clients.Options) (*Runner, error) {
 			}
 		} else {
 			ctx := context.Background()
-			pdcpWriter, err := pdcp.NewUploadWriterCallback(ctx, creds)
+			pdcpWriter, err := pdcp.NewUploadWriterCallback(ctx, creds, proxyClient)
 			if err != nil {
 				if options.Verbose {
 					gologger.Warning().Msgf("Could not initialize PDCP upload writer: %s", err)
@@ -194,6 +201,49 @@ func New(options *clients.Options) (*Runner, error) {
 }
 
 // Close closes the runner releasing resources
+// checkVersion asks the update service for the current release. When the scan
+// runs behind -proxy the request leaves through the proxy client, and the
+// package-wide client is put back as soon as the check returns rather than when
+// New returns, so nothing later in New leaves through it.
+func checkVersion(proxyClient *http.Client, verbose bool) {
+	withUpdateClient(proxyClient, func() {
+		latestVersion, err := updateutils.GetToolVersionCallback("tlsx", version)()
+		if err != nil {
+			if verbose {
+				gologger.Error().Msgf("tlsx version check failed: %v", err.Error())
+			}
+			return
+		}
+		gologger.Info().Msgf("Current tlsx version %v %v", version, updateutils.GetVersionDescription(version, latestVersion))
+	})
+}
+
+// withUpdateClient runs fn with the package-wide update client routed through
+// proxyClient, and puts the previous client back as soon as fn returns. The
+// client is package-wide, so the swap is kept to the work that needs it instead
+// of lasting until the caller returns.
+func withUpdateClient(proxyClient *http.Client, fn func()) {
+	if proxyClient == nil {
+		fn()
+		return
+	}
+	previous := updateutils.DefaultHttpClient
+	updateutils.DefaultHttpClient = &http.Client{
+		Timeout:   updateutils.VersionCheckTimeout,
+		Transport: proxyClient.Transport,
+	}
+	defer func() { updateutils.DefaultHttpClient = previous }()
+	fn()
+}
+
+// uploadCloser is the part of the PDCP upload writer the runner uses when it
+// closes: the uploads have to finish before the proxied client releases its
+// connections.
+type uploadCloser interface {
+	Close()
+	GetWriterCallback() func(*clients.Response)
+}
+
 func (r *Runner) Close() error {
 	_ = r.outputWriter.Close()
 
@@ -210,7 +260,7 @@ func (r *Runner) Close() error {
 			gologger.Warning().Msgf("Could not get PDCP credentials for file upload: %s", err)
 		} else {
 			ctx := context.Background()
-			pdcpWriter, err := pdcp.NewUploadWriterCallback(ctx, creds)
+			pdcpWriter, err := pdcp.NewUploadWriterCallback(ctx, creds, r.proxyClient)
 			if err != nil {
 				gologger.Warning().Msgf("Could not initialize PDCP upload writer for file: %s", err)
 			} else {
@@ -247,6 +297,12 @@ func (r *Runner) Close() error {
 		}
 	}
 
+	// The uploads above are the last work that can open a connection through the
+	// proxied client, so its idle connections are released once they are done,
+	// together with the dialer's caches.
+	if r.proxyClient != nil {
+		r.proxyClient.CloseIdleConnections()
+	}
 	r.fastDialer.Close()
 	return nil
 }

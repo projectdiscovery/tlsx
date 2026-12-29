@@ -34,8 +34,11 @@ const (
 	flushTimer     = time.Minute
 	MaxChunkSize   = 4 * unitutils.Mega // 4 MB
 	xidRe          = `^[a-z0-9]{20}$`
-	teamIDHeader   = "X-Team-Id"
-	NoneTeamID     = "none"
+	// maxUploadResponseBody bounds the reply to an upload. It carries an id and
+	// a status, so a body past this is not one this client can use.
+	maxUploadResponseBody = 1 * unitutils.Mega
+	teamIDHeader          = "X-Team-Id"
+	NoneTeamID            = "none"
 )
 
 var (
@@ -44,6 +47,13 @@ var (
 	HideAutoSaveMsg   = env.GetEnvOrDefault("DISABLE_CLOUD_UPLOAD_WRN", false)
 	EnableCloudUpload = env.GetEnvOrDefault("ENABLE_CLOUD_UPLOAD", false)
 )
+
+// readBoundedReply reads a reply up to one byte past the bound. The bound is on
+// the read, not only on the check afterwards: a server that keeps writing would
+// otherwise be read to the end before the size is looked at.
+func readBoundedReply(body io.Reader) ([]byte, error) {
+	return io.ReadAll(io.LimitReader(body, maxUploadResponseBody+1))
+}
 
 // UploadWriter is a writer that uploads its output to pdcp
 // server to enable web dashboard and more
@@ -62,7 +72,7 @@ type UploadWriter struct {
 
 // NewUploadWriterCallback creates a new upload writer callback
 // which when enabled periodically uploads the results to pdcp assets dashboard
-func NewUploadWriterCallback(ctx context.Context, creds *pdcpauth.PDCPCredentials) (*UploadWriter, error) {
+func NewUploadWriterCallback(ctx context.Context, creds *pdcpauth.PDCPCredentials, client *http.Client) (*UploadWriter, error) {
 	if creds == nil {
 		return nil, fmt.Errorf("no credentials provided")
 	}
@@ -81,7 +91,7 @@ func NewUploadWriterCallback(ctx context.Context, creds *pdcpauth.PDCPCredential
 	tmp.Update()
 	u.uploadURL = tmp.URL
 
-	u.client = newUploadClient()
+	u.client = newUploadClient(client)
 	// start auto commit
 	// upload every 1 minute or when buffer is full
 	go u.autoCommit(ctx)
@@ -201,9 +211,12 @@ func (u *UploadWriter) upload(data []byte) error {
 	defer func() {
 		_ = resp.Body.Close()
 	}()
-	bin, err := io.ReadAll(resp.Body)
+	bin, err := readBoundedReply(resp.Body)
 	if err != nil {
 		return errkit.Wrap(err, "could not get id from response")
+	}
+	if int64(len(bin)) > maxUploadResponseBody {
+		return fmt.Errorf("could not get id from response: body exceeds %d bytes", maxUploadResponseBody)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("could not upload results got status code %v on %v", resp.StatusCode, resp.Request.URL.String())
@@ -254,11 +267,19 @@ func (u *UploadWriter) getRequest(bin []byte) (*retryablehttp.Request, error) {
 	return req, nil
 }
 
-// newUploadClient returns the client that uploads results to the cloud.
-func newUploadClient() *retryablehttp.Client {
+// newUploadClient returns the client that uploads results to the cloud. The
+// scan's client is passed in so the upload goes out the same way the scan does,
+// and the redirect check is applied to the client it ends up with.
+func newUploadClient(scanClient *http.Client) *retryablehttp.Client {
 	opts := retryablehttp.DefaultOptionsSingle
 	opts.NoAdjustTimeout = true
 	opts.Timeout = time.Duration(3) * time.Minute
+	if scanClient != nil {
+		// work on a copy so the redirect policy below does not change a
+		// client that the scan and others share
+		scanCopy := *scanClient
+		opts.HttpClient = &scanCopy
+	}
 	client := retryablehttp.NewClient(opts)
 	for _, c := range []*http.Client{client.HTTPClient, client.HTTPClient2} {
 		if c != nil {

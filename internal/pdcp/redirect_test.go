@@ -49,7 +49,7 @@ func TestUploadClientKeepsKeyOnTheUploadHost(t *testing.T) {
 	}))
 	defer origin.Close()
 
-	client := newUploadClient()
+	client := newUploadClient(nil)
 	clients := map[string]*http.Client{"HTTPClient": client.HTTPClient, "HTTPClient2": client.HTTPClient2}
 	for name, c := range clients {
 		require.NotNil(t, c, name)
