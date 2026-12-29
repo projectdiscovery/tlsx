@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"net/url"
 	"sync"
 	"time"
@@ -26,7 +27,7 @@ type crlCache struct {
 	entries  int
 	order    *list.List // front is the most recently used
 	byURL    map[string]*list.Element
-	inflight map[string]*crlFetch
+	inflight map[crlFetchKey]*crlFetch
 	limit    int
 	// onJoin, when set, runs as a waiter joins an in-flight fetch; tests use it
 	// to know the waiter is in the shared path
@@ -53,8 +54,16 @@ type crlFetch struct {
 	err  error
 }
 
+// crlFetchKey identifies an in-flight fetch: a CRL fetched through one scan's
+// dialer and proxy is shared only with checks that leave the same way, so one
+// scan's unreachable proxy is not another scan's answer.
+type crlFetchKey struct {
+	url   string
+	route revocationRoute
+}
+
 func newCRLCache(limit int) *crlCache {
-	return &crlCache{order: list.New(), byURL: map[string]*list.Element{}, inflight: map[string]*crlFetch{}, limit: limit}
+	return &crlCache{order: list.New(), byURL: map[string]*list.Element{}, inflight: map[crlFetchKey]*crlFetch{}, limit: limit}
 }
 
 var crls = newCRLCache(maxCachedCRLEntries)
@@ -140,13 +149,14 @@ func (c *crlCache) fetchShared(check *revocationCheck, url string, requireVerifi
 		c.mu.Unlock()
 		return crl, nil
 	}
-	if call, ok := c.inflight[url]; ok {
+	key := crlFetchKey{url: url, route: check.route}
+	if call, ok := c.inflight[key]; ok {
 		c.mu.Unlock()
 		if c.onJoin != nil {
 			c.onJoin()
 		}
 		<-call.done
-		unusable := call.err != nil && (errors.Is(call.err, errRevocationBudget) || errors.Is(call.err, errRevocationNoIssuer))
+		unusable := call.err != nil && (errors.Is(call.err, errRevocationBudget) || errors.Is(call.err, errRevocationNoIssuer) || errors.Is(call.err, errRevocationCRLSignature))
 		unverified := call.err == nil && verifiedBy != nil && (call.crl == nil || call.crl.verifiedBy != *verifiedBy)
 		if retry && (unusable || unverified) {
 			// the leader's result is not this certificate's answer, and this
@@ -161,7 +171,7 @@ func (c *crlCache) fetchShared(check *revocationCheck, url string, requireVerifi
 		return call.crl, call.err
 	}
 	call := &crlFetch{done: make(chan struct{})}
-	c.inflight[url] = call
+	c.inflight[key] = call
 	c.mu.Unlock()
 
 	crl, err := fetchCRL(check, url, requireVerified)
@@ -170,7 +180,7 @@ func (c *crlCache) fetchShared(check *revocationCheck, url string, requireVerifi
 	}
 
 	c.mu.Lock()
-	delete(c.inflight, url)
+	delete(c.inflight, key)
 	call.crl, call.err = crl, err
 	close(call.done)
 	c.mu.Unlock()
@@ -235,7 +245,7 @@ func fetchCRL(check *revocationCheck, distributionPoint string, requireVerified 
 	var verifiedBy [32]byte
 	if issuer != nil {
 		if err := issuer.CheckCRLSignature(certList); err != nil { //nolint:staticcheck
-			return nil, err
+			return nil, fmt.Errorf("%w: %v", errRevocationCRLSignature, err)
 		}
 		verified = true
 		verifiedBy = issuerFingerprint(issuer)

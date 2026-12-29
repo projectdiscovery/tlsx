@@ -182,6 +182,7 @@ func TestIsTLSRevokedReportsOCSPStatus(t *testing.T) {
 // An OCSP request is a request the certificate chose too, so it leaves the way
 // the scan leaves.
 func TestOCSPFetchUsesTheScanDialer(t *testing.T) {
+	clearProxyEnv(t)
 	now := time.Now()
 	caDER, ca, caKey := testCA(t, now)
 	response, err := ocsp.CreateResponse(ca, ca, ocsp.Response{
@@ -395,6 +396,127 @@ func TestIsTLSRevokedVerifiesASharedCRLForACertificateThatCan(t *testing.T) {
 	require.False(t, second.revoked)
 	require.False(t, second.ok, "the shared copy was not signed by the issuer this certificate knows")
 	require.Equal(t, int64(2), atomic.LoadInt64(&crlRequests), "the waiter fetched the CRL again under its own check")
+}
+
+// The revocation client keeps the TLS settings of the client it replaced: an
+// https server is not verified, since the CRL and OCSP signatures are what is
+// checked. A CRL on an untrusted https server still decides the status.
+func TestIsTLSRevokedFetchesUntrustedHTTPS(t *testing.T) {
+	clearProxyEnv(t)
+	now := time.Now()
+	caDER, ca, caKey := testCA(t, now)
+	crlDER, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+		Number:     big.NewInt(1),
+		ThisUpdate: now.Add(-time.Hour),
+		NextUpdate: now.Add(time.Hour),
+		RevokedCertificateEntries: []x509.RevocationListEntry{
+			{SerialNumber: big.NewInt(7), RevocationTime: now.Add(-time.Hour)},
+		},
+	}, ca, caKey)
+	require.NoError(t, err)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ca.der" {
+			_, _ = w.Write(caDER)
+			return
+		}
+		_, _ = w.Write(crlDER)
+	}))
+	defer server.Close()
+
+	saved := crls
+	crls = newCRLCache(100)
+	defer func() { crls = saved }()
+
+	cert := testLeaf(t, ca, caKey, now, []string{server.URL + "/ca.crl"}, nil, server.URL+"/ca.der")
+	require.True(t, IsTLSRevoked(&Options{Revoked: true}, cert), "the CRL over an untrusted https server is still read")
+}
+
+// A certificate that names the wrong issuer must not decide the CRL result for
+// a waiter whose own issuer verifies the same shared fetch. The waiter fetches
+// once under its own issuer and gets the result that issuer can check.
+func TestIsTLSRevokedSharedCRLWithAnotherIssuerIsRefetched(t *testing.T) {
+	clearProxyEnv(t)
+	now := time.Now()
+	goodDER, goodCA, goodKey := testCA(t, now)
+	wrongDER, _, _ := testCA(t, now)
+	crlDER, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+		Number:     big.NewInt(1),
+		ThisUpdate: now.Add(-time.Hour),
+		NextUpdate: now.Add(time.Hour),
+		RevokedCertificateEntries: []x509.RevocationListEntry{
+			{SerialNumber: big.NewInt(7), RevocationTime: now.Add(-time.Hour)},
+		},
+	}, goodCA, goodKey)
+	require.NoError(t, err)
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var startedOnce, releaseOnce, crlOnce sync.Once
+	releaseNow := func() { releaseOnce.Do(func() { close(release) }) }
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/good.der":
+			_, _ = w.Write(goodDER)
+		case "/wrong.der":
+			_, _ = w.Write(wrongDER)
+		default:
+			crlOnce.Do(func() {
+				startedOnce.Do(func() { close(started) })
+				<-release
+			})
+			_, _ = w.Write(crlDER)
+		}
+	}))
+	defer server.Close()
+	defer releaseNow()
+
+	savedCRLs := crls
+	crls = newCRLCache(100)
+	defer func() { crls = savedCRLs }()
+	savedIssuers := issuers
+	issuers = newIssuerCache()
+	defer func() { issuers = savedIssuers }()
+
+	distributionPoint := fmt.Sprintf("%s/crl/%d", server.URL, now.UnixNano())
+	wrong := testLeaf(t, goodCA, goodKey, now, []string{distributionPoint}, nil, server.URL+"/wrong.der")
+	right := testLeaf(t, goodCA, goodKey, now, []string{distributionPoint}, nil, server.URL+"/good.der")
+
+	type outcome struct{ revoked, ok bool }
+	leader := make(chan outcome, 1)
+	go func() {
+		revoked, ok := isRevokedByCRL(nil, wrong, now)
+		leader <- outcome{revoked, ok}
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		releaseNow()
+		t.Fatal("the first CRL fetch did not start")
+	}
+
+	joined := make(chan struct{})
+	var joinOnce sync.Once
+	crls.onJoin = func() { joinOnce.Do(func() { close(joined) }) }
+	defer func() { crls.onJoin = nil }()
+	waiter := make(chan outcome, 1)
+	go func() {
+		revoked, ok := isRevokedByCRL(nil, right, now)
+		waiter <- outcome{revoked, ok}
+	}()
+	select {
+	case <-joined:
+		releaseNow()
+	case <-time.After(5 * time.Second):
+		releaseNow()
+		t.Fatal("the second certificate did not join the in-flight fetch")
+	}
+
+	first := <-leader
+	require.False(t, first.revoked)
+	require.False(t, first.ok, "the leader's issuer does not sign the CRL")
+	second := <-waiter
+	require.True(t, second.revoked, "the waiter verified the CRL against its own issuer")
+	require.True(t, second.ok, "the waiter's check is known")
 }
 
 // A certificate that names an issuer it cannot fetch cannot check a CRL's

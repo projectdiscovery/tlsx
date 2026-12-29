@@ -130,10 +130,18 @@ func (p *socksProxy) requests() []string {
 	return append([]string{}, p.seen...)
 }
 
+func clearProxyEnv(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"} {
+		t.Setenv(name, "")
+	}
+}
+
 // A certificate chooses the URLs revocation fetches, so the fetch has to leave
 // the way the scan leaves: through the proxy the scan was given, not from this
 // machine's own address.
 func TestRevocationFetchUsesTheScanDialer(t *testing.T) {
+	clearProxyEnv(t)
 	socks := newSocksProxy(t)
 	proxyDialer, err := proxy.SOCKS5("tcp", socks.listener.Addr().String(), nil, proxy.Direct)
 	require.NoError(t, err)

@@ -6,6 +6,7 @@ import (
 	"crypto/md5"
 	"crypto/sha1"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
@@ -671,36 +672,57 @@ const revocationTimeout = 5 * time.Second
 // revocationTransport returns the transport revocation fetches use. The dialer
 // comes from the options of the check that caused the fetch, so a certificate's
 // URLs leave the way the scan leaves, through the proxy and the resolvers it was
-// given, and a library caller that set its own dialer keeps it. A check with no
-// dialer falls back to a plain one with the same bound.
-func revocationTransport(dialer *fastdialer.Dialer) *http.Transport {
-	return &http.Transport{
+// given, and a library caller that set its own dialer keeps it. The rest keeps
+// the settings of the retryable client the fetches used before it: the
+// environment's proxy unless the scan sets both options.Proxy and
+// options.Fastdialer, no connection reuse, a 4 KB bound on response headers and
+// no verification of an https server, since the CRL and OCSP signatures are
+// what is checked.
+func revocationTransport(options *Options) *http.Transport {
+	route := routeOf(options)
+	transport := &http.Transport{
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-			if dialer != nil {
-				return dialer.Dial(ctx, network, address)
+			if route.dialer != nil {
+				return route.dialer.Dial(ctx, network, address)
 			}
 			return (&net.Dialer{Timeout: revocationTimeout}).DialContext(ctx, network, address)
 		},
-		TLSHandshakeTimeout: revocationTimeout,
-		// the response headers are bounded too: a certificate names the host, so
-		// the host decides how many headers come back
+		TLSHandshakeTimeout:    revocationTimeout,
+		TLSClientConfig:        &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS10}, //nolint:gosec
 		MaxResponseHeaderBytes: 4096,
 		// a scan fetches from one origin per host, so there is nothing to reuse,
 		// and idle connections to origins a certificate named would pile up
 		DisableKeepAlives: true,
+	}
+	if route.environmentProxy {
+		transport.Proxy = http.ProxyFromEnvironment
+	}
+	return transport
+}
+
+// revocationRoute is the way a scan's revocation fetches leave: its dialer and
+// whether the environment's proxy applies.
+type revocationRoute struct {
+	dialer           *fastdialer.Dialer
+	environmentProxy bool
+}
+
+func routeOf(options *Options) revocationRoute {
+	if options == nil {
+		return revocationRoute{environmentProxy: true}
+	}
+	return revocationRoute{
+		dialer:           options.Fastdialer,
+		environmentProxy: options.Proxy == "" || options.Fastdialer == nil,
 	}
 }
 
 // revocationClientFor returns the client one check fetches with, built from the
 // options the check was started with.
 func revocationClientFor(options *Options) *http.Client {
-	var dialer *fastdialer.Dialer
-	if options != nil {
-		dialer = options.Fastdialer
-	}
 	return &http.Client{
 		Timeout:       revocationTimeout,
-		Transport:     revocationTransport(dialer),
+		Transport:     revocationTransport(options),
 		CheckRedirect: chargeRevocationRedirect,
 	}
 }
