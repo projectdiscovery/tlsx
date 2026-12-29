@@ -3,7 +3,10 @@ package tls
 import (
 	"context"
 	"crypto/tls"
+	"errors"
+	"fmt"
 	"net"
+	"os"
 	"strconv"
 	"time"
 
@@ -137,6 +140,12 @@ func (c *Client) handshakeQUICAddress(ctx context.Context, dialHost, port string
 		HandshakeIdleTimeout: c.quicHandshakeTimeout(ctx),
 	})
 	if err != nil {
+		if isQUICHandshakeTimeout(err, ctx) {
+			// a peer that never answered inside the budget is the silent host
+			// the tcp path reports as a deadline; without this it would look
+			// like a failure that can differ and be paid again per attempt
+			return quic.ConnectionState{}, fmt.Errorf("quic handshake did not complete inside the timeout: %w (%v)", os.ErrDeadlineExceeded, err)
+		}
 		return quic.ConnectionState{}, err
 	}
 	defer func() {
@@ -207,6 +216,23 @@ func (c *Client) resolveQUICAddresses(hostname, ip, port string) ([]*net.UDPAddr
 		return nil, "", errkit.Newf("could not resolve %q", dialHost)
 	}
 	return addresses, dialHost, nil
+}
+
+// isQUICHandshakeTimeout reports whether the handshake ended because the peer
+// did not answer inside the budget. quic-go reports that with its own timeout
+// errors, which are net.Error timeouts but wrap no deadline sentinel, so the
+// retry rule has to be told about them here.
+func isQUICHandshakeTimeout(err error, ctx context.Context) bool {
+	// errors.As matches the concrete type in the chain. errors.Is with a fresh
+	// &quic.IdleTimeoutError{} would compare pointers to two zero-size values,
+	// which the language leaves undetermined: it works today only because both
+	// land on the same address.
+	var idleTimeout *quic.IdleTimeoutError
+	var handshakeTimeout *quic.HandshakeTimeoutError
+	if errors.As(err, &idleTimeout) || errors.As(err, &handshakeTimeout) {
+		return true
+	}
+	return ctx.Err() != nil && errors.Is(err, ctx.Err())
 }
 
 // quicHandshakeTimeout mirrors the connection timeout so quic-go does not

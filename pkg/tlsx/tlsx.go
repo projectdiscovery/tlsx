@@ -2,6 +2,8 @@ package tlsx
 
 import (
 	"context"
+	"errors"
+	"os"
 	"sort"
 	"strconv"
 	"sync"
@@ -181,6 +183,19 @@ func (s *Service) ConnectWithOptionsContext(ctx context.Context, host, ip, port 
 	return s.ConnectWithOptions(host, ip, port, options)
 }
 
+// isDeadline reports whether an attempt failed because the time it was given
+// ran out, rather than by an answer that could differ on the next attempt.
+//
+// A host that stayed silent for the whole timeout will stay silent for the next
+// attempt with the same budget, so retrying only multiplies what it costs the
+// scan. That holds whichever step hit the deadline: the dial and the handshake
+// share the same budget, and fastdialer gives the dial its own timeout context,
+// so both arrive as a deadline. Failures that can differ between attempts (a
+// refused or reset connection, a DNS answer) keep the configured attempts.
+func isDeadline(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded)
+}
+
 // Connect connects to the input with custom options. A Context set in options
 // bounds the connection, as ConnectWithOptionsContext does.
 func (s *Service) ConnectWithOptions(host, ip, port string, options clients.ConnectOptions) (*clients.Response, error) {
@@ -212,6 +227,12 @@ func (s *Service) ConnectWithOptions(host, ip, port string, options clients.Conn
 			}
 			if resp, err = s.client.ConnectWithOptions(host, ip, port, options); resp != nil {
 				err = nil
+				break
+			}
+			// A handshake that ran out of time is not going to answer on the
+			// next attempt with the same budget, so retrying it only multiplies
+			// what a silent host costs the scan.
+			if isDeadline(err) {
 				break
 			}
 		}
