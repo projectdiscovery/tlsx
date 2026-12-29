@@ -335,6 +335,6 @@ func TestCertificateSerialMatchesTheScanPath(t *testing.T) {
 
 	scan := clients.Convertx509toResponse(&clients.Options{}, "serial.example.com", parsed, false)
 	ct := ConvertCertificateToResponseWithMeta(parsed, "test-log", false, &EntryMeta{})
-	require.Equal(t, scan.Serial, ct.CertificateResponse.Serial, "the two paths report the same certificate the same way")
+	require.Equal(t, scan.Serial, ct.Serial, "the two paths report the same certificate the same way")
 	require.Equal(t, clients.FormatToSerialNumber(parsed.SerialNumber), scan.Serial)
 }
