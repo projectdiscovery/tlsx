@@ -388,10 +388,31 @@ func (service *CTLogsService) fetchNewEntries(source *CTLogSource) error {
 		return nil
 	}
 
-	// Fetch entries
-	entries, err := source.Client.GetEntries(service.ctx, start, end-1)
-	if err != nil {
-		return fmt.Errorf("failed to get entries: %w", err)
+	// Fetch entries. A reply past the response bound is a range that asked for
+	// more than the bound allows, so the window is halved until the reply fits:
+	// without this the same range is asked for on every poll and the log never
+	// advances. A single entry past the bound cannot be fetched at all, so it is
+	// skipped and the stream moves past it instead of stopping on it.
+	window := end - start
+	var entries []ct.LogEntry
+	for {
+		var err error
+		entries, err = source.Client.GetEntries(service.ctx, start, start+window-1)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, errBodyTooLarge) {
+			return fmt.Errorf("failed to get entries: %w", err)
+		}
+		if window == 1 {
+			if service.options.Verbose {
+				gologger.Info().Msgf("[%s] skipping entry %d: its reply is past the %d byte response bound",
+					source.Client.Info().Description, start, service.options.MaxResponseBytes)
+			}
+			source.LastSize = start + 1
+			return nil
+		}
+		window /= 2
 	}
 
 	// a log may return fewer entries than requested (RFC 6962), so only move
