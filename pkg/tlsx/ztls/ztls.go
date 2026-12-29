@@ -188,7 +188,9 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 				response.Untrusted = clients.IsZTLSUntrustedCA(hl.ServerCertificates.Chain)
 			}
 			if c.options.TLSChain {
-				for _, cert := range hl.ServerCertificates.Chain {
+				kept, truncated := clients.BoundChainCertificates(hl.ServerCertificates.Chain)
+				response.ChainTruncated = truncated
+				for _, cert := range kept {
 					response.Chain = append(response.Chain, ConvertCertificateToResponse(c.options, clients.CertificateHost(hostname, options.SNI), ParseSimpleTLSCertificate(cert)))
 				}
 			}
