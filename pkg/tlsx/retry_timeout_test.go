@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/clients"
-	errorutil "github.com/projectdiscovery/utils/errors"
+	errorutil "github.com/projectdiscovery/utils/errors" //nolint:staticcheck // the ctls backend wraps with this package
 )
 
 // timeoutErr is a net.Error that reports a timeout, the way a handshake that
@@ -43,7 +43,7 @@ func (s *stubClient) SupportedTLSCiphers() ([]string, error)  { return nil, nil 
 func TestTimeoutIsNotRetried(t *testing.T) {
 	// the backends wrap the handshake error, and a wrapper hides the net.Error
 	// from errors.As while keeping the deadline matchable
-	stub := &stubClient{err: errorutil.NewWithTag("tlsx", "handshake").Wrap(fmt.Errorf("read tcp: %w", os.ErrDeadlineExceeded))}
+	stub := &stubClient{err: errorutil.NewWithTag("tlsx", "handshake").Wrap(fmt.Errorf("read tcp: %w", os.ErrDeadlineExceeded))} //nolint:staticcheck
 	service := &Service{client: stub, scanMode: "ctls", options: &clients.Options{Retries: 3, Timeout: 1}}
 	if _, err := service.ConnectWithOptions("example.test", "", "443", clients.ConnectOptions{}); err == nil {
 		t.Fatal("expected the timeout to be reported")
@@ -69,7 +69,7 @@ func TestOtherFailuresAreStillRetried(t *testing.T) {
 // A dial that times out is not a handshake that used its budget: a lost SYN can
 // clear on the next attempt, so the configured attempts stay.
 func TestDialTimeoutIsStillRetried(t *testing.T) {
-	stub := &stubClient{err: errorutil.NewWithTag("tlsx", "dial").Wrap(timeoutErr{})}
+	stub := &stubClient{err: errorutil.NewWithTag("tlsx", "dial").Wrap(timeoutErr{})} //nolint:staticcheck
 	service := &Service{client: stub, scanMode: "ctls", options: &clients.Options{Retries: 3, Timeout: 1}}
 	if _, err := service.ConnectWithOptions("example.test", "", "443", clients.ConnectOptions{}); err == nil {
 		t.Fatal("expected the timeout to be reported")
