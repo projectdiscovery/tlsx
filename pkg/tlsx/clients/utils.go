@@ -12,11 +12,61 @@ import (
 	"strings"
 	"time"
 
+	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/starttls"
 	"github.com/projectdiscovery/utils/errkit"
 	iputil "github.com/projectdiscovery/utils/ip"
 	mapsutil "github.com/projectdiscovery/utils/maps"
 )
+
+// maxSubjectAN bounds the subject alternative names kept for one certificate and
+// printed for it. A certificate can carry about eleven thousand names inside the
+// 256 KiB a TLS handshake allows, and tlsx prints one line for each of them, so
+// the certificate would otherwise decide how much memory and output a host
+// costs. Nothing that reads the certificate is bounded by this: the mismatch and
+// wildcard checks work on the parsed names, not on this list.
+const maxSubjectAN = MaxSubjectAN
+
+// MaxSubjectAN is the number of subject alternative names kept for one
+// certificate. It is exported so a converter in another package is tested
+// against the same bound it applies.
+const MaxSubjectAN = 1000
+
+// BoundSubjectAN keeps the first maxSubjectAN names and reports how many the
+// certificate carries, so the caller can say what it left out.
+func BoundSubjectAN(names []string) ([]string, int) {
+	return boundStrings(names, maxSubjectAN)
+}
+
+func boundStrings(values []string, limit int) ([]string, int) {
+	if len(values) <= limit {
+		return values, len(values)
+	}
+	// a copy, so the values left out are not kept alive by the slice's backing
+	// array
+	kept := make([]string, limit)
+	copy(kept, values[:limit])
+	return kept, len(values)
+}
+
+// ReportSubjectAN says when a certificate named more subject alternative names
+// than are kept, so a truncated list is never mistaken for the whole one.
+func ReportSubjectAN(hostname string, kept []string, total int) {
+	reportCertificateField(hostname, "subject alternative names", len(kept), total)
+}
+
+// ReportCertificateField says when a certificate carried more of a field than
+// is kept, so a truncated value is never mistaken for the whole one.
+func ReportCertificateField(hostname, field string, kept, total int) {
+	reportCertificateField(hostname, field, kept, total)
+}
+
+func reportCertificateField(hostname, field string, kept, total int) {
+	if total <= kept {
+		return
+	}
+	gologger.Info().Msgf("%s: certificate carries %d %s, showing the first %d", hostname, total, field, kept)
+}
 
 func Convertx509toResponse(options *Options, hostname string, cert *x509.Certificate, showcert bool) *CertificateResponse {
 	domainNames := []string{cert.Subject.CommonName}
@@ -27,9 +77,15 @@ func Convertx509toResponse(options *Options, hostname string, cert *x509.Certifi
 	subjectAN := make([]string, 0, len(cert.DNSNames)+len(cert.IPAddresses))
 	subjectAN = append(subjectAN, cert.DNSNames...)
 	subjectAN = append(subjectAN, IPAddressesToStrings(cert.IPAddresses)...)
+	subjectAN, subjectANTotal := BoundSubjectAN(subjectAN)
+	ReportSubjectAN(hostname, subjectAN, subjectANTotal)
+	emails := cert.EmailAddresses
+	subjectOrg := cert.Subject.Organization
+	issuerOrg := cert.Issuer.Organization
 	response := &CertificateResponse{
 		SubjectAN:          subjectAN,
-		Emails:             cert.EmailAddresses,
+		SubjectANTruncated: subjectANTotal - len(subjectAN),
+		Emails:             emails,
 		NotBefore:          cert.NotBefore,
 		NotAfter:           cert.NotAfter,
 		Expired:            IsExpired(cert.NotAfter),
@@ -38,10 +94,10 @@ func Convertx509toResponse(options *Options, hostname string, cert *x509.Certifi
 		Revoked:            IsTLSRevoked(options, cert),
 		WildCardCert:       IsWildCardCert(domainNames),
 		IssuerCN:           cert.Issuer.CommonName,
-		IssuerOrg:          cert.Issuer.Organization,
+		IssuerOrg:          issuerOrg,
 		SignatureAlgorithm: signatureAlgorithmName(cert),
 		SubjectCN:          cert.Subject.CommonName,
-		SubjectOrg:         cert.Subject.Organization,
+		SubjectOrg:         subjectOrg,
 		FingerprintHash: CertificateResponseFingerprintHash{
 			MD5:    MD5Fingerprint(cert.Raw),
 			SHA1:   SHA1Fingerprint(cert.Raw),
