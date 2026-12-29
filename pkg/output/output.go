@@ -27,8 +27,8 @@ var (
 	globalDedupe = mapsutil.NewSyncLockMap[string, struct{}]()
 )
 
-// streamDedupeSize is the number of hostnames remembered in CT logs mode, the
-// same as the number of certificates the CT logs service remembers.
+// streamDedupeSize is how many hostnames are remembered at most in CT logs
+// mode, the same as the number of certificates the CT logs service remembers.
 const streamDedupeSize = 1_000_000
 
 // Writer is an interface which writes output to somewhere for katana events.
@@ -48,8 +48,8 @@ type StandardWriter struct {
 	outputFile  *fileWriter
 	outputMutex *sync.Mutex
 	// streamDedupe replaces globalDedupe in CT logs mode, where the hostnames
-	// never end. It has a fixed size, so a hostname that comes back much later
-	// can be printed again.
+	// never end. It has a fixed size: a new hostname can take the place of an
+	// earlier one, which is then printed again if it comes back.
 	streamDedupe *boom.InverseBloomFilter
 
 	options *clients.Options

@@ -173,39 +173,42 @@ func TestStandardWriter_formatStandardPrefixWithProbes(t *testing.T) {
 }
 
 func TestStandardWriterDedupesDomainsAcrossConcurrentWrites(t *testing.T) {
-	globalDedupe.Clear()
-	t.Cleanup(func() { globalDedupe.Clear() })
-
-	outPath := filepath.Join(t.TempDir(), "out.txt")
-	writer, err := New(&clients.Options{DisplayDns: true, OutputFile: outPath})
-	require.NoError(t, err)
-
 	domains := make([]string, 0, 200)
 	for i := 0; i < 200; i++ {
 		domains = append(domains, fmt.Sprintf("host%d.example.com", i))
 	}
 
-	const workers = 16
-	start := make(chan struct{})
-	var wg sync.WaitGroup
-	for i := 0; i < workers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			<-start
-			if err := writer.Write(&clients.Response{CertificateResponse: &clients.CertificateResponse{Domains: domains}}); err != nil {
-				t.Errorf("write failed: %v", err)
-			}
-		}()
-	}
-	close(start)
-	wg.Wait()
-	require.NoError(t, writer.Close())
+	for name, ctLogs := range map[string]bool{"scan": false, "ct logs": true} {
+		t.Run(name, func(t *testing.T) {
+			globalDedupe.Clear()
+			t.Cleanup(func() { globalDedupe.Clear() })
 
-	data, err := os.ReadFile(outPath)
-	require.NoError(t, err)
-	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	require.Len(t, lines, len(domains))
+			outPath := filepath.Join(t.TempDir(), "out.txt")
+			writer, err := New(&clients.Options{CTLogs: ctLogs, DisplayDns: true, OutputFile: outPath})
+			require.NoError(t, err)
+
+			const workers = 16
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			for i := 0; i < workers; i++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					<-start
+					if err := writer.Write(&clients.Response{CertificateResponse: &clients.CertificateResponse{Domains: domains}}); err != nil {
+						t.Errorf("write failed: %v", err)
+					}
+				}()
+			}
+			close(start)
+			wg.Wait()
+			require.NoError(t, writer.Close())
+
+			data, err := os.ReadFile(outPath)
+			require.NoError(t, err)
+			require.ElementsMatch(t, domains, strings.Split(strings.TrimSpace(string(data)), "\n"))
+		})
+	}
 }
 
 // The certificates of a CT log never end, so their hostnames must not be kept
