@@ -125,3 +125,18 @@ func TestConvertx509toResponseBoundsNames(t *testing.T) {
 	require.Len(t, response.IssuerOrg, MaxNameListLength)
 	require.Len(t, response.Emails, MaxNameListLength)
 }
+
+// With -dns the domains come from the name the certificate carried, not from the
+// value the record prints: a cut common name must not shorten the host list.
+func TestConvertx509toResponseKeepsTheWholeCommonNameInDomains(t *testing.T) {
+	commonName := strings.Repeat("d", 4000)
+	cert := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: commonName},
+		Issuer:       pkix.Name{CommonName: "Example CA"},
+	}
+	response := Convertx509toResponse(&Options{DisplayDns: true}, "host.example.com", cert, false)
+
+	require.LessOrEqual(t, utf8.RuneCountInString(response.SubjectCN), MaxNameLength, "the printed name is bounded")
+	require.Contains(t, response.Domains, commonName, "the domains come from the name the certificate carried")
+}
