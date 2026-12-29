@@ -36,8 +36,8 @@ type CTLogsService struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	// client carries every fetch this service makes: the log list and each
-	// log's entries
+	// client carries each log's fetches; the log list uses listHTTPClient,
+	// which has a longer timeout
 	client *http.Client
 }
 
