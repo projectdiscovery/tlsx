@@ -223,7 +223,13 @@ func (c *Client) resolveQUICAddresses(hostname, ip, port string) ([]*net.UDPAddr
 // errors, which are net.Error timeouts but wrap no deadline sentinel, so the
 // retry rule has to be told about them here.
 func isQUICHandshakeTimeout(err error, ctx context.Context) bool {
-	if errors.Is(err, &quic.IdleTimeoutError{}) || errors.Is(err, &quic.HandshakeTimeoutError{}) {
+	// errors.As matches the concrete type in the chain. errors.Is with a fresh
+	// &quic.IdleTimeoutError{} would compare pointers to two zero-size values,
+	// which the language leaves undetermined: it works today only because both
+	// land on the same address.
+	var idleTimeout *quic.IdleTimeoutError
+	var handshakeTimeout *quic.HandshakeTimeoutError
+	if errors.As(err, &idleTimeout) || errors.As(err, &handshakeTimeout) {
 		return true
 	}
 	return ctx.Err() != nil && errors.Is(err, ctx.Err())
