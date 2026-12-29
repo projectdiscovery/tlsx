@@ -55,6 +55,17 @@ func TestBoundNameLeavesNoDanglingEscape(t *testing.T) {
 	require.False(t, strings.HasSuffix(kept, `\`), "the kept name does not end in the escape of a character it dropped")
 }
 
+// The renderer escapes more than the comma, so the guard has to drop the
+// backslash whatever character it would have escaped: with an escaped plus, the
+// cut lands right after the backslash and the kept name would end in it.
+func TestBoundNameDropsATrailingEscapeOfAnyCharacter(t *testing.T) {
+	name := "CN=" + strings.Repeat("a", 508) + `\+rest`
+	kept, total := BoundName(name)
+	require.Greater(t, total, utf8.RuneCountInString(kept))
+	require.False(t, strings.HasSuffix(kept, `\`), "the kept name does not end in the escape of a character it dropped")
+	require.True(t, strings.HasSuffix(kept, "a"), "the cut stops at the last character of the value")
+}
+
 // A parsed name can carry a byte that is not valid UTF-8, and the cut has to
 // fall on a boundary of the bytes that are there rather than on a width the
 // byte would have had if it were a valid rune. The invalid byte sits inside the
