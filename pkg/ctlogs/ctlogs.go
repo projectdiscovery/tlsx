@@ -571,7 +571,9 @@ func ConvertCertificateToResponseWithMeta(cert *x509.Certificate, sourceName str
 		SubjectDN:          cert.Subject.String(),
 		SubjectCN:          cert.Subject.CommonName,
 		SubjectAN:          subjectAN,
-		Serial:             cert.SerialNumber.String(),
+		// the scan path prints the serial as colon-separated hex, so the CT path
+		// uses the same form and one certificate reads the same either way
+		Serial:             clients.FormatToSerialNumber(cert.SerialNumber),
 		IssuerDN:           cert.Issuer.String(),
 		IssuerCN:           cert.Issuer.CommonName,
 		Expired:            cert.NotAfter.Before(now),
