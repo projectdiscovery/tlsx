@@ -401,6 +401,10 @@ func TestIsTLSRevokedVerifiesASharedCRLForACertificateThatCan(t *testing.T) {
 // signature, so the CRL cannot decide anything for it: the status stays unknown
 // rather than reporting a serial found in a CRL signed by some other CA.
 func TestIsTLSRevokedDoesNotUseACRLWhoseIssuerItCannotFetch(t *testing.T) {
+	saved := crls
+	crls = newCRLCache(100)
+	defer func() { crls = saved }()
+
 	now := time.Now()
 	_, ca, caKey := testCA(t, now)
 	_, otherCA, otherCAKey := testCA(t, now)
@@ -428,6 +432,7 @@ func TestIsTLSRevokedDoesNotUseACRLWhoseIssuerItCannotFetch(t *testing.T) {
 	revoked, ok := isRevokedByCRL(nil, cert, now)
 	require.False(t, revoked, "a CRL signed by another CA reported this certificate revoked")
 	require.False(t, ok, "the signature could not be checked, so the status is unknown")
+	require.Nil(t, crls.get(server.URL+"/crl", now, nil), "an unchecked CRL is not cached")
 }
 
 // The cache is keyed by distribution-point URL, and a URL can serve a CRL
@@ -473,4 +478,49 @@ func TestIsTLSRevokedDoesNotReuseACRLVerifiedByAnotherIssuer(t *testing.T) {
 	revoked, ok = isRevokedByCRL(nil, second, now)
 	require.False(t, revoked, "a CRL verified by another issuer decided this certificate's status")
 	require.False(t, ok, "the signature was not checked against this certificate's issuer")
+}
+
+// The issuer is fetched through the same client as everything else, so a
+// redirect on that URL is a request the certificate caused. When the redirect
+// cannot be followed to a certificate, the CRL's signature cannot be checked and
+// the status has to stay unknown; the unchecked CRL must not be cached either.
+func TestIsTLSRevokedDoesNotUseACRLWhenTheIssuerRedirects(t *testing.T) {
+	saved := crls
+	crls = newCRLCache(100)
+	defer func() { crls = saved }()
+
+	now := time.Now()
+	_, ca, caKey := testCA(t, now)
+	_, otherCA, otherCAKey := testCA(t, now)
+	crlDER, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+		Number:     big.NewInt(1),
+		ThisUpdate: now.Add(-time.Hour),
+		NextUpdate: now.Add(time.Hour),
+		RevokedCertificateEntries: []x509.RevocationListEntry{
+			{SerialNumber: big.NewInt(7), RevocationTime: now.Add(-time.Hour)},
+		},
+	}, otherCA, otherCAKey)
+	require.NoError(t, err)
+
+	crlPath := fmt.Sprintf("/crl/%d", now.UnixNano())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/ca.der":
+			// the issuer URL redirects, and the target is not a certificate
+			http.Redirect(w, r, "/missing-ca.der", http.StatusFound)
+		case r.URL.Path == "/missing-ca.der":
+			http.NotFound(w, r)
+		case r.URL.Path == crlPath:
+			_, _ = w.Write(crlDER)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	cert := testLeaf(t, ca, caKey, now, []string{server.URL + crlPath}, nil, server.URL+"/ca.der")
+	revoked, ok := isRevokedByCRL(nil, cert, now)
+	require.False(t, revoked, "a CRL signed by another CA reported this certificate revoked")
+	require.False(t, ok, "the issuer could not be fetched through its redirect, so the status is unknown")
+	require.Nil(t, crls.get(server.URL+crlPath, now, nil), "an unchecked CRL is not cached")
 }
