@@ -122,24 +122,7 @@ func New(options *clients.Options) (*Runner, error) {
 	proxyClient := runner.proxyClient
 
 	if !options.DisableUpdateCheck {
-		if proxyClient != nil {
-			// the client is package-wide, so the one in use before this scan is
-			// put back once the check is done
-			previous := updateutils.DefaultHttpClient
-			updateutils.DefaultHttpClient = &http.Client{
-				Timeout:   updateutils.VersionCheckTimeout,
-				Transport: proxyClient.Transport,
-			}
-			defer func() { updateutils.DefaultHttpClient = previous }()
-		}
-		latestVersion, err := updateutils.GetToolVersionCallback("tlsx", version)()
-		if err != nil {
-			if options.Verbose {
-				gologger.Error().Msgf("tlsx version check failed: %v", err.Error())
-			}
-		} else {
-			gologger.Info().Msgf("Current tlsx version %v %v", version, updateutils.GetVersionDescription(version, latestVersion))
-		}
+		checkVersion(proxyClient, options.Verbose)
 	}
 
 	dnsOptions := dnsx.DefaultOptions
@@ -213,6 +196,41 @@ func New(options *clients.Options) (*Runner, error) {
 }
 
 // Close closes the runner releasing resources
+// checkVersion asks the update service for the current release. When the scan
+// runs behind -proxy the request leaves through the proxy client, and the
+// package-wide client is put back as soon as the check returns rather than when
+// New returns, so nothing later in New leaves through it.
+func checkVersion(proxyClient *http.Client, verbose bool) {
+	withUpdateClient(proxyClient, func() {
+		latestVersion, err := updateutils.GetToolVersionCallback("tlsx", version)()
+		if err != nil {
+			if verbose {
+				gologger.Error().Msgf("tlsx version check failed: %v", err.Error())
+			}
+			return
+		}
+		gologger.Info().Msgf("Current tlsx version %v %v", version, updateutils.GetVersionDescription(version, latestVersion))
+	})
+}
+
+// withUpdateClient runs fn with the package-wide update client routed through
+// proxyClient, and puts the previous client back as soon as fn returns. The
+// client is package-wide, so the swap is kept to the work that needs it instead
+// of lasting until the caller returns.
+func withUpdateClient(proxyClient *http.Client, fn func()) {
+	if proxyClient == nil {
+		fn()
+		return
+	}
+	previous := updateutils.DefaultHttpClient
+	updateutils.DefaultHttpClient = &http.Client{
+		Timeout:   updateutils.VersionCheckTimeout,
+		Transport: proxyClient.Transport,
+	}
+	defer func() { updateutils.DefaultHttpClient = previous }()
+	fn()
+}
+
 func (r *Runner) Close() error {
 	_ = r.outputWriter.Close()
 
