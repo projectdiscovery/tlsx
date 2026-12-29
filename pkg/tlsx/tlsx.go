@@ -183,9 +183,6 @@ func (s *Service) ConnectWithOptionsContext(ctx context.Context, host, ip, port 
 	return s.ConnectWithOptions(host, ip, port, options)
 }
 
-// Connect connects to the input with custom options. A Context set in options
-// bounds the connection, as ConnectWithOptionsContext does.
-
 // isTimeout reports whether an attempt failed by running out of time rather
 // than by an answer that could differ on the next attempt.
 func isTimeout(err error) bool {
@@ -199,6 +196,8 @@ func isTimeout(err error) bool {
 	return errors.As(err, &netErr) && netErr.Timeout()
 }
 
+// Connect connects to the input with custom options. A Context set in options
+// bounds the connection, as ConnectWithOptionsContext does.
 func (s *Service) ConnectWithOptions(host, ip, port string, options clients.ConnectOptions) (*clients.Response, error) {
 	var resp *clients.Response
 	var err error
