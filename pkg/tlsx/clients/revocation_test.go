@@ -504,13 +504,11 @@ func TestIsTLSRevokedDoesNotUseACRLWhenTheIssuerRedirects(t *testing.T) {
 
 	crlPath := fmt.Sprintf("/crl/%d", now.UnixNano())
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/ca.der":
+		switch r.URL.Path {
+		case "/ca.der":
 			// the issuer URL redirects, and the target is not a certificate
 			http.Redirect(w, r, "/missing-ca.der", http.StatusFound)
-		case r.URL.Path == "/missing-ca.der":
-			http.NotFound(w, r)
-		case r.URL.Path == crlPath:
+		case crlPath:
 			_, _ = w.Write(crlDER)
 		default:
 			http.NotFound(w, r)
