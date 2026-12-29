@@ -48,6 +48,13 @@ var (
 	EnableCloudUpload = env.GetEnvOrDefault("ENABLE_CLOUD_UPLOAD", false)
 )
 
+// readBoundedReply reads a reply up to one byte past the bound. The bound is on
+// the read, not only on the check afterwards: a server that keeps writing would
+// otherwise be read to the end before the size is looked at.
+func readBoundedReply(body io.Reader) ([]byte, error) {
+	return io.ReadAll(io.LimitReader(body, maxUploadResponseBody+1))
+}
+
 // UploadWriter is a writer that uploads its output to pdcp
 // server to enable web dashboard and more
 type UploadWriter struct {
@@ -204,7 +211,7 @@ func (u *UploadWriter) upload(data []byte) error {
 	defer func() {
 		_ = resp.Body.Close()
 	}()
-	bin, err := io.ReadAll(io.LimitReader(resp.Body, maxUploadResponseBody+1))
+	bin, err := readBoundedReply(resp.Body)
 	if err != nil {
 		return errkit.Wrap(err, "could not get id from response")
 	}

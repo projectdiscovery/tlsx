@@ -117,7 +117,12 @@ func New(options *clients.Options) (*Runner, error) {
 	// the version check and the cloud upload are not scans, but they leave from
 	// this machine too, so a scan behind -proxy keeps them on the proxy
 	if options.Proxy != "" {
-		runner.proxyClient = &http.Client{Transport: &http.Transport{DialContext: fastDialer.Dial}}
+		// the idle timeout is the one the upload's previous default transport
+		// had, so a scan that is done does not keep proxied sockets around
+		runner.proxyClient = &http.Client{Transport: &http.Transport{
+			DialContext:     fastDialer.Dial,
+			IdleConnTimeout: 90 * time.Second,
+		}}
 	}
 	proxyClient := runner.proxyClient
 
@@ -233,6 +238,12 @@ func withUpdateClient(proxyClient *http.Client, fn func()) {
 
 func (r *Runner) Close() error {
 	_ = r.outputWriter.Close()
+
+	// a proxied client keeps its idle connections, and the dialer's Close only
+	// clears its caches, so the sockets are released here
+	if r.proxyClient != nil {
+		r.proxyClient.CloseIdleConnections()
+	}
 
 	// Close PDCP writer if enabled
 	if r.pdcpWriter != nil {
