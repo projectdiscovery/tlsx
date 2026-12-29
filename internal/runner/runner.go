@@ -48,7 +48,7 @@ type Runner struct {
 	options      *clients.Options
 	dnsclient    *dnsx.DNSX
 	ptrclient    *dnsx.DNSX // set only with -rev-ptr-sni
-	pdcpWriter   *pdcp.UploadWriter
+	pdcpWriter   uploadCloser
 	proxyClient  *http.Client
 }
 
@@ -236,14 +236,16 @@ func withUpdateClient(proxyClient *http.Client, fn func()) {
 	fn()
 }
 
+// uploadCloser is the part of the PDCP upload writer the runner uses when it
+// closes: the uploads have to finish before the proxied client releases its
+// connections.
+type uploadCloser interface {
+	Close()
+	GetWriterCallback() func(*clients.Response)
+}
+
 func (r *Runner) Close() error {
 	_ = r.outputWriter.Close()
-
-	// a proxied client keeps its idle connections, and the dialer's Close only
-	// clears its caches, so the sockets are released here
-	if r.proxyClient != nil {
-		r.proxyClient.CloseIdleConnections()
-	}
 
 	// Close PDCP writer if enabled
 	if r.pdcpWriter != nil {
@@ -295,6 +297,12 @@ func (r *Runner) Close() error {
 		}
 	}
 
+	// The uploads above are the last work that can open a connection through the
+	// proxied client, so its idle connections are released once they are done,
+	// together with the dialer's caches.
+	if r.proxyClient != nil {
+		r.proxyClient.CloseIdleConnections()
+	}
 	r.fastDialer.Close()
 	return nil
 }
