@@ -1,6 +1,10 @@
 package ctlogs
 
-import "time"
+import (
+	"context"
+	"net"
+	"time"
+)
 
 // CTLogInfo represents a CT log from the official log list
 type CTLogInfo struct {
@@ -59,12 +63,12 @@ const (
 // EntryMeta carries minimal contextual information about a log entry passed
 // to the callback.
 type EntryMeta struct {
-	SourceID       string    // normalized source identifier
-	SourceDesc     string    // human-readable log description
-	LogURL         string    // CT log URL for identification
-	Index          uint64    // leaf index within the log
-	TreeSize       uint64    // total number of entries in the log (head)
-	Lag            uint64    // number of pending entries (TreeSize - Index)
+	SourceID       string // normalized source identifier
+	SourceDesc     string // human-readable log description
+	LogURL         string // CT log URL for identification
+	Index          uint64 // leaf index within the log
+	TreeSize       uint64 // total number of entries in the log (head)
+	Lag            uint64 // number of pending entries (TreeSize - Index)
 	CollectionTime time.Time
 }
 
@@ -95,6 +99,14 @@ type ServiceOptions struct {
 	CustomStartIndices map[string]uint64 // by log URL or ID
 
 	Callback EntryCallback
+
+	// DialContext opens the connections the CT log fetches use. Nil means the
+	// standard dialer, which ignores the proxy a scan was started with.
+	DialContext func(ctx context.Context, network, address string) (net.Conn, error)
+
+	// MaxResponseBytes caps one response body. A log decides what it sends, so
+	// an unbounded body is memory the operator of that log chooses to spend.
+	MaxResponseBytes int64
 }
 
 // defaultServiceOptions returns a fully-initialised set of defaults.
@@ -106,6 +118,7 @@ func defaultServiceOptions() ServiceOptions {
 		DedupeSize:         1_000_000,
 		StartMode:          StartNow,
 		CustomStartIndices: make(map[string]uint64),
+		MaxResponseBytes:   16 << 20,
 	}
 }
 
@@ -157,6 +170,20 @@ func WithCustomStartIndices(m map[string]uint64) ServiceOption {
 		}
 		for k, v := range m {
 			o.CustomStartIndices[k] = v
+		}
+	}
+}
+
+// WithDialContext sets the dialer the CT log fetches use.
+func WithDialContext(dial func(ctx context.Context, network, address string) (net.Conn, error)) ServiceOption {
+	return func(o *ServiceOptions) { o.DialContext = dial }
+}
+
+// WithMaxResponseBytes caps how much of one response body is read.
+func WithMaxResponseBytes(limit int64) ServiceOption {
+	return func(o *ServiceOptions) {
+		if limit > 0 {
+			o.MaxResponseBytes = limit
 		}
 	}
 }

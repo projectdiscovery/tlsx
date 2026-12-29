@@ -178,8 +178,9 @@ func (c *CTLogClient) GetEntries(ctx context.Context, start, end uint64) ([]ct.L
 			}
 		}
 
-		// If context is done or the server returned a permanent 4xx error, propagate.
-		if ctx.Err() != nil || isPermanentCTError(err) {
+		// If context is done, the body was past the bound or the server returned
+		// a permanent 4xx error, propagate: the same range fails the same way.
+		if ctx.Err() != nil || isPermanentCTError(err) || errors.Is(err, errBodyTooLarge) {
 			return nil, err
 		}
 

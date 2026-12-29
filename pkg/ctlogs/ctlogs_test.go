@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/projectdiscovery/tlsx/pkg/tlsx/clients"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -313,4 +314,27 @@ func TestCertificateToResponseSubjectANOnlyIPAddresses(t *testing.T) {
 	require.NotNil(t, response)
 	assert.Equal(t, "192.168.1.10", response.Host)
 	assert.Equal(t, []string{"192.168.1.10"}, response.SubjectAN)
+}
+
+// One certificate read through the CT path and through the scan path has to
+// report the same serial, or a consumer cannot join the two outputs.
+func TestCertificateSerialMatchesTheScanPath(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(0x0123456789abcdef),
+		Subject:      pkix.Name{CommonName: "serial.example.com"},
+		DNSNames:     []string{"serial.example.com"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	parsed, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+
+	scan := clients.Convertx509toResponse(&clients.Options{}, "serial.example.com", parsed, false)
+	ct := ConvertCertificateToResponseWithMeta(parsed, "test-log", false, &EntryMeta{})
+	require.Equal(t, scan.Serial, ct.Serial, "the two paths report the same certificate the same way")
+	require.Equal(t, clients.FormatToSerialNumber(parsed.SerialNumber), scan.Serial)
 }

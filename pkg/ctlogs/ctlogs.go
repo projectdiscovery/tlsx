@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -34,6 +35,10 @@ type CTLogsService struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+
+	// client carries each log's fetches; the log list uses listHTTPClient,
+	// which has a longer timeout
+	client *http.Client
 }
 
 // New constructs a CTLogsService using the supplied functional options.
@@ -54,6 +59,7 @@ func New(optFns ...ServiceOption) (*CTLogsService, error) {
 		options: opts,
 		ctx:     ctx,
 		cancel:  cancel,
+		client:  newServiceHTTPClient(opts),
 	}
 
 	// Initialize inverse bloom filter for deduplication.
@@ -77,7 +83,7 @@ func (service *CTLogsService) initializeSources() error {
 	if err != nil {
 		return fmt.Errorf("failed to build CT log list request: %w", err)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := service.listHTTPClient().Do(req)
 	if err != nil {
 		return fmt.Errorf("failed to fetch CT log list: %w", err)
 	}
@@ -148,6 +154,91 @@ func (service *CTLogsService) initializeSources() error {
 	return nil
 }
 
+// listHTTPClient returns the client the log list is fetched with. The list is
+// one large document and its request carries a 30 second budget, which the
+// per-log client's 10 second timeout would cut short.
+func (s *CTLogsService) listHTTPClient() *http.Client {
+	client := newServiceHTTPClient(s.options)
+	client.Timeout = 30 * time.Second
+	return client
+}
+
+// httpClient returns the client this service fetches with, building one from
+// the service options when it was constructed without New.
+func (s *CTLogsService) httpClient() *http.Client {
+	if s.client != nil {
+		return s.client
+	}
+	return newServiceHTTPClient(s.options)
+}
+
+// errBodyTooLarge reports a response body past the configured bound.
+var errBodyTooLarge = errors.New("ctlogs: response body exceeds the configured bound")
+
+// newServiceHTTPClient builds the client every per-log fetch uses: connections
+// through the configured dialer, and a body that stops at the configured bound
+// instead of being read whole. The log list has its own client (see
+// listHTTPClient), because it is a single fetch to a different host.
+func newServiceHTTPClient(options ServiceOptions) *http.Client {
+	transport := &http.Transport{
+		DialContext:         options.DialContext,
+		MaxIdleConns:        16,
+		MaxIdleConnsPerHost: 4,
+		IdleConnTimeout:     30 * time.Second,
+	}
+	if options.DialContext == nil {
+		// without a scan dialer the standard transport was in use, which takes
+		// the proxy from the environment; keep that
+		transport.Proxy = http.ProxyFromEnvironment
+	}
+	return &http.Client{
+		Timeout:   10 * time.Second,
+		Transport: &boundedTransport{base: transport, limit: options.MaxResponseBytes},
+	}
+}
+
+// boundedTransport puts the response bound on every body the client returns.
+type boundedTransport struct {
+	base  http.RoundTripper
+	limit int64
+}
+
+func (t *boundedTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	response, err := t.base.RoundTrip(request)
+	if err != nil {
+		return nil, err
+	}
+	if t.limit > 0 {
+		response.Body = &boundedBody{ReadCloser: response.Body, remaining: t.limit}
+	}
+	return response, nil
+}
+
+// boundedBody reads at most the configured number of bytes and fails once the
+// body turns out to be longer, so a log cannot make the reader hold more.
+type boundedBody struct {
+	io.ReadCloser
+	remaining int64
+}
+
+func (b *boundedBody) Read(p []byte) (int, error) {
+	if b.remaining > 0 {
+		if int64(len(p)) > b.remaining {
+			p = p[:b.remaining]
+		}
+		n, err := b.ReadCloser.Read(p)
+		b.remaining -= int64(n)
+		return n, err
+	}
+	// the bound is spent: one more byte means the body is longer than allowed
+	var probe [1]byte
+	n, err := b.ReadCloser.Read(probe[:])
+	if n > 0 {
+		return 0, errBodyTooLarge
+	}
+	return 0, err
+}
+
 // processLogSource handles initialization of a single CT log source.
 // It is intended to run as a goroutine and will add the source to the
 // service list if successful.
@@ -172,9 +263,7 @@ func (service *CTLogsService) processLogSource(ctx context.Context, logInfo CTLo
 // initLogSource sets up a CTLogSource for the given logInfo respecting the
 // configured StartMode and returns it.
 func (service *CTLogsService) initLogSource(ctx context.Context, logInfo CTLogInfo) (*CTLogSource, error) {
-	client, err := NewCTLogClient(logInfo, WithHTTPClient(&http.Client{
-		Timeout: 10 * time.Second,
-	}))
+	client, err := NewCTLogClient(logInfo, WithHTTPClient(service.httpClient()))
 	if err == nil {
 		client.retryCounter = &service.backoffRetry
 	}
@@ -299,10 +388,31 @@ func (service *CTLogsService) fetchNewEntries(source *CTLogSource) error {
 		return nil
 	}
 
-	// Fetch entries
-	entries, err := source.Client.GetEntries(service.ctx, start, end-1)
-	if err != nil {
-		return fmt.Errorf("failed to get entries: %w", err)
+	// Fetch entries. A reply past the response bound is a range that asked for
+	// more than the bound allows, so the window is halved until the reply fits:
+	// without this the same range is asked for on every poll and the log never
+	// advances. A single entry past the bound cannot be fetched at all, so it is
+	// skipped and the stream moves past it instead of stopping on it.
+	window := end - start
+	var entries []ct.LogEntry
+	for {
+		var err error
+		entries, err = source.Client.GetEntries(service.ctx, start, start+window-1)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, errBodyTooLarge) {
+			return fmt.Errorf("failed to get entries: %w", err)
+		}
+		if window == 1 {
+			if service.options.Verbose {
+				gologger.Info().Msgf("[%s] skipping entry %d: its reply is past the %d byte response bound",
+					source.Client.Info().Description, start, service.options.MaxResponseBytes)
+			}
+			source.LastSize = start + 1
+			return nil
+		}
+		window /= 2
 	}
 
 	// a log may return fewer entries than requested (RFC 6962), so only move
@@ -461,7 +571,9 @@ func ConvertCertificateToResponseWithMeta(cert *x509.Certificate, sourceName str
 		SubjectDN:          cert.Subject.String(),
 		SubjectCN:          cert.Subject.CommonName,
 		SubjectAN:          subjectAN,
-		Serial:             cert.SerialNumber.String(),
+		// the scan path prints the serial as colon-separated hex, so the CT path
+		// uses the same form and one certificate reads the same either way
+		Serial:             clients.FormatToSerialNumber(cert.SerialNumber),
 		IssuerDN:           cert.Issuer.String(),
 		IssuerCN:           cert.Issuer.CommonName,
 		Expired:            cert.NotAfter.Before(now),
