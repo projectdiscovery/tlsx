@@ -63,7 +63,7 @@ func newShortPageLog(t *testing.T, der []byte, treeSize, pageSize uint64) *httpt
 		if end-start+1 > pageSize {
 			end = start + pageSize - 1
 		}
-		var entries []map[string]string
+		entries := []map[string]string{}
 		for i := start; i <= end; i++ {
 			entries = append(entries, entry)
 		}
@@ -110,6 +110,64 @@ func TestFetchNewEntriesShortPage(t *testing.T) {
 	}
 	if source.LastSize != treeSize {
 		t.Errorf("LastSize = %d, want %d", source.LastSize, treeSize)
+	}
+}
+
+// A busy log grows by more than one page between two polls. One poll has to
+// read all of it, otherwise the stream falls further behind with every poll.
+func TestFetchNewEntriesReachesTreeSize(t *testing.T) {
+	const treeSize, pageSize = 1000, 256
+	srv := newShortPageLog(t, generateCertDER(t, "example.com"), treeSize, pageSize)
+	client, err := NewCTLogClient(CTLogInfo{URL: srv.URL, Description: "busy log"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var indices []uint64
+	svc := &CTLogsService{
+		deduper: boom.NewInverseBloomFilter(100),
+		ctx:     context.Background(),
+	}
+	svc.options.Callback = func(meta EntryMeta, _ []byte, _ bool) {
+		indices = append(indices, meta.Index)
+	}
+	source := &CTLogSource{Client: client, WindowSize: 300}
+
+	if err := svc.fetchNewEntries(source); err != nil {
+		t.Fatal(err)
+	}
+	if source.LastSize != treeSize {
+		t.Errorf("LastSize = %d after one poll, want %d", source.LastSize, treeSize)
+	}
+	if len(indices) != treeSize {
+		t.Fatalf("delivered %d entries, want %d", len(indices), treeSize)
+	}
+	for i, index := range indices {
+		if index != uint64(i) {
+			t.Fatalf("entry %d has index %d, want every entry once and in order", i, index)
+		}
+	}
+}
+
+// A log can answer with no entries below its tree size. That has to end the
+// poll, otherwise it asks for the same page forever.
+func TestFetchNewEntriesStopsOnEmptyPage(t *testing.T) {
+	srv := newShortPageLog(t, generateCertDER(t, "example.com"), 1000, 0)
+	client, err := NewCTLogClient(CTLogInfo{URL: srv.URL, Description: "empty page"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	svc := &CTLogsService{deduper: boom.NewInverseBloomFilter(100), ctx: ctx}
+	source := &CTLogSource{Client: client, WindowSize: 256, LastSize: 500}
+
+	if err := svc.fetchNewEntries(source); err != nil {
+		t.Fatalf("the poll did not end by itself: %v", err)
+	}
+	if source.LastSize != 500 {
+		t.Errorf("LastSize = %d after an empty page, want 500", source.LastSize)
 	}
 }
 

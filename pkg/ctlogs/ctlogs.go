@@ -277,7 +277,9 @@ func (service *CTLogsService) streamFromSource(source *CTLogSource) {
 	}
 }
 
-// fetchNewEntries fetches new entries from a CT log source using sliding window
+// fetchNewEntries fetches the entries added to a CT log source since the last
+// call. A busy log grows by more than one page between two polls, so it reads
+// page after page until it reaches the current tree size.
 func (service *CTLogsService) fetchNewEntries(source *CTLogSource) error {
 	// Get current tree size
 	sth, err := source.Client.GetSTH(service.ctx)
@@ -288,11 +290,27 @@ func (service *CTLogsService) fetchNewEntries(source *CTLogSource) error {
 	// Update source tree size with latest STH
 	source.TreeSize = sth.TreeSize
 
+	for source.LastSize < source.TreeSize {
+		start := source.LastSize
+		if err := service.fetchPage(source); err != nil {
+			return err
+		}
+		// an empty page is retried next poll
+		if source.LastSize == start {
+			return nil
+		}
+	}
+	return nil
+}
+
+// fetchPage fetches and processes the next page of entries, using a sliding
+// window, and moves LastSize past the entries the log returned.
+func (service *CTLogsService) fetchPage(source *CTLogSource) error {
 	// Calculate range to fetch (sliding window)
 	start := source.LastSize
 	end := start + source.WindowSize
-	if end > sth.TreeSize {
-		end = sth.TreeSize
+	if end > source.TreeSize {
+		end = source.TreeSize
 	}
 
 	if start >= end {
@@ -306,7 +324,7 @@ func (service *CTLogsService) fetchNewEntries(source *CTLogSource) error {
 	}
 
 	// a log may return fewer entries than requested (RFC 6962), so only move
-	// forward by what we actually got; an empty page is retried next poll
+	// forward by what we actually got
 	if len(entries) == 0 {
 		return nil
 	}
@@ -316,9 +334,9 @@ func (service *CTLogsService) fetchNewEntries(source *CTLogSource) error {
 	end = start + uint64(len(entries))
 
 	if service.options.Verbose {
-		lag := sth.TreeSize - start
+		lag := source.TreeSize - start
 		gologger.Info().Msgf("[%s] Fetched %d entries (%d-%d), TreeSize: %d, Lag: %d",
-			source.Client.Info().Description, len(entries), start, end-1, sth.TreeSize, lag)
+			source.Client.Info().Description, len(entries), start, end-1, source.TreeSize, lag)
 	}
 
 	// Process all certificates - no filtering
