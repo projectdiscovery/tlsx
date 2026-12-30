@@ -17,6 +17,7 @@ import (
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/tlsx/pkg/output/stats"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/clients"
+	"github.com/projectdiscovery/tlsx/pkg/tlsx/supportedgroups"
 	"github.com/projectdiscovery/utils/conn/connpool"
 	errorutil "github.com/projectdiscovery/utils/errors" //nolint
 	iputil "github.com/projectdiscovery/utils/ip"
@@ -138,8 +139,12 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 	}
 
 	var clientCertRequired bool
+	observedConn := supportedgroups.NewRecordingConn(rawConn)
+	keyLog := &supportedgroups.KeyLogCapture{}
+	config = config.Clone()
+	config.KeyLogWriter = keyLog
 	certRequested := recordCertRequest(config)
-	conn := tls.Client(rawConn, config)
+	conn := tls.Client(observedConn, config)
 
 	// Some TLS servers accept the TCP connection but never
 	// respond to the ClientHello. Without an explicit timeout
@@ -172,14 +177,28 @@ func (c *Client) ConnectWithOptions(hostname, ip, port string, options clients.C
 		_ = conn.Close()
 	}()
 
+	connectionState := conn.ConnectionState()
+	var connectionStateSupportedGroups []string
+	recordedHandshake := observedConn.SnapshotAndClear()
+	serverHandshakeSecret := keyLog.TakeServerHandshakeSecret()
+	if connectionState.Version == tls.VersionTLS13 {
+		groups, advertised := supportedgroups.FromTLS13Records(recordedHandshake, serverHandshakeSecret, connectionState.CipherSuite)
+		if advertised {
+			connectionStateSupportedGroups = groups
+		}
+	}
+	clear(recordedHandshake)
+	clear(serverHandshakeSecret)
+
 	resolvedIP, _, err := net.SplitHostPort(rawConn.RemoteAddr().String())
 	if err != nil {
 		return nil, err
 	}
-	response, err := c.newResponse(hostname, resolvedIP, port, config.ServerName, options.SNI, conn.ConnectionState())
+	response, err := c.newResponse(hostname, resolvedIP, port, config.ServerName, options.SNI, connectionState)
 	if err != nil {
 		return nil, err
 	}
+	response.SupportedGroups = connectionStateSupportedGroups
 	if response.Version != "tls13" {
 		response.ClientCertRequired = &clientCertRequired
 	}

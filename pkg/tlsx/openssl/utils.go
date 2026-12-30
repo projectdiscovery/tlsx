@@ -26,6 +26,18 @@ func toOpenSSLCiphers(cipher ...string) ([]string, error) {
 	return arr, nil
 }
 
+func getTLS13CipherSuites(cipherNames []string) []string {
+	suites := make([]string, 0, len(cipherNames))
+	for _, name := range cipherNames {
+		upper := strings.ToUpper(name)
+		// OpenSSL names TLS 1.3 suites TLS_*, LibreSSL names them AEAD-*.
+		if strings.HasPrefix(upper, "TLS_") || strings.HasPrefix(upper, "AEAD-") {
+			suites = append(suites, name)
+		}
+	}
+	return suites
+}
+
 func parseSessionValue(line string) string {
 	// use fields to avoid whitespace issues
 	tarr := strings.Fields(line)
