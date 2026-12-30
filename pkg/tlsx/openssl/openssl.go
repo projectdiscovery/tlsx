@@ -29,10 +29,13 @@ type Client struct {
 
 // New creates a new grabbing client using crypto/tls
 func New(options *clients.Options) (*Client, error) {
+	if options == nil {
+		return nil, errorutils.NewWithTag(PkgTag, "options cannot be nil") //nolint
+	}
 	if !IsAvailable() {
 		return nil, ErrNotAvailable
 	}
-	if options != nil && options.Proxy != "" {
+	if options.Proxy != "" {
 		return nil, ErrProxyNotSupported
 	}
 	if options != nil && len(options.ALPN) > 0 {

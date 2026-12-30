@@ -57,6 +57,9 @@ type StandardWriter struct {
 
 // New returns a new output writer instance
 func New(options *clients.Options) (Writer, error) {
+	if options == nil {
+		return nil, errkit.New("options cannot be nil")
+	}
 	var outputFile *fileWriter
 	if options.OutputFile != "" {
 		output, err := newFileOutputWriter(options.OutputFile)

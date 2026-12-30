@@ -19,6 +19,9 @@ import (
 )
 
 func Convertx509toResponse(options *Options, hostname string, cert *x509.Certificate, showcert bool) *CertificateResponse {
+	if options == nil {
+		options = &Options{}
+	}
 	domainNames := []string{cert.Subject.CommonName}
 	domainNames = append(domainNames, cert.DNSNames...)
 	// Subject alternative names cover both DNS names and IP addresses. A
@@ -157,6 +160,9 @@ func (o *Options) Dialer() starttls.ContextDialer {
 
 // GetAddress return address string from user input
 func GetConn(ctx context.Context, hostname, ip, port string, inputOpts *Options) (net.Conn, error) {
+	if inputOpts == nil {
+		return nil, errkit.New("options cannot be nil")
+	}
 	var address string
 	if iputil.IsIP(ip) && (inputOpts.ScanAllIPs || len(inputOpts.IPVersion) > 0) {
 		address = net.JoinHostPort(ip, port)
