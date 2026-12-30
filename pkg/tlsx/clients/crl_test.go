@@ -316,3 +316,38 @@ func TestIsTLSRevokedSkipsLDAPAndChecksNextDistributionPoint(t *testing.T) {
 	assert.True(t, IsTLSRevoked(&Options{Revoked: true, HardFail: true}, leaf(5)))
 	assert.False(t, IsTLSRevoked(&Options{Revoked: true, HardFail: true}, leaf(6)))
 }
+
+func TestIsTLSRevokedSkipsLDAPSAndChecksNextDistributionPoint(t *testing.T) {
+	now := time.Now()
+	caDER, crlDER := testCAAndCRL(t, now, 5)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ca.der":
+			_, _ = w.Write(caDER)
+		case "/ca.crl":
+			_, _ = w.Write(crlDER)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	saved := crls
+	crls = newCRLCache(100)
+	defer func() { crls = saved }()
+
+	leaf := func(serial *big.Int) *x509.Certificate {
+		return &x509.Certificate{
+			SerialNumber:          serial,
+			NotBefore:             now.Add(-time.Hour),
+			NotAfter:              now.Add(time.Hour),
+			CRLDistributionPoints: []string{"ldaps://ad.example.com/CN=test-ca", "LDAPS:///CN=test-ca", server.URL + "/ca.crl"},
+			IssuingCertificateURL: []string{"ldaps://ad.example.com/CN=ca", server.URL + "/ca.der"},
+		}
+	}
+	assert.True(t, IsTLSRevoked(&Options{Revoked: true}, leaf(big.NewInt(5))))
+	assert.True(t, IsTLSRevoked(&Options{Revoked: true, HardFail: true}, leaf(big.NewInt(5))))
+	assert.False(t, IsTLSRevoked(&Options{Revoked: true, HardFail: true}, leaf(big.NewInt(6))))
+	assert.False(t, IsTLSRevoked(&Options{Revoked: true}, leaf(nil)))
+	assert.True(t, IsTLSRevoked(&Options{Revoked: true, HardFail: true}, leaf(nil)))
+}
