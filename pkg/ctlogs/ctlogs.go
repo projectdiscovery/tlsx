@@ -357,20 +357,28 @@ func (service *CTLogsService) fetchPage(source *CTLogSource) error {
 
 // processEntry processes a single CT log entry
 func (service *CTLogsService) processEntry(source *CTLogSource, entry *ct.LogEntry, index uint64) error {
-	// Skip if no X509 certificate
-	if entry.X509Cert == nil {
+	// A log entry carries either a final certificate or a precertificate, and
+	// most of what a modern log holds are precertificates. Reading only the
+	// final certificates made the stream report a fraction of the log while the
+	// counters showed nothing missing, so both kinds are converted here.
+	raw := []byte(nil)
+	if entry.X509Cert != nil {
+		raw = entry.X509Cert.Raw
+	} else if entry.Precert != nil && len(entry.Precert.Submitted.Data) > 0 {
+		raw = entry.Precert.Submitted.Data
+	}
+	if raw == nil {
 		return nil
 	}
 
 	// Convert CT certificate to standard x509 certificate
-	cert, err := x509.ParseCertificate(entry.X509Cert.Raw)
+	cert, err := x509.ParseCertificate(raw)
 	if err != nil {
 		return fmt.Errorf("failed to parse certificate: %w", err)
 	}
 
 	// Build uniqueness key and check deduper
-	uniqKey := cert.Issuer.String() + cert.SerialNumber.String()
-	duplicate := service.deduper.TestAndAdd([]byte(uniqKey))
+	duplicate := service.deduper.TestAndAdd([]byte(certificateKey(cert)))
 
 	service.totalCert.Add(1)
 	if duplicate {
@@ -404,6 +412,17 @@ func (service *CTLogsService) processEntry(source *CTLogSource, entry *ct.LogEnt
 	}
 
 	return nil
+}
+
+// certificateKey builds the dedupe key of a certificate from its issuer name
+// and serial number. Each part carries its own length, so two different
+// certificates cannot produce the same key by running into each other:
+// issuer "CN=Ex1" with serial 23 and issuer "CN=Ex12" with serial 3 used to
+// both give "CN=Ex123" and one of them was dropped as a duplicate.
+func certificateKey(cert *x509.Certificate) string {
+	issuer := cert.Issuer.String()
+	serial := cert.SerialNumber.String()
+	return fmt.Sprintf("%d:%s:%d:%s", len(issuer), issuer, len(serial), serial)
 }
 
 // formatSourceID converts a CT log source name to an ID format
