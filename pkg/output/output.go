@@ -198,7 +198,8 @@ func (w *StandardWriter) formatStandard(output *clients.Response) ([]byte, error
 	if w.options.SAN {
 		names = append(names, cert.SubjectAN...)
 	}
-	if w.options.CN {
+	// the common name is optional, and many new certificates have none
+	if w.options.CN && strings.TrimSpace(cert.SubjectCN) != "" {
 		names = append(names, cert.SubjectCN)
 	}
 	uniqueNames := uniqueNormalizeCertNames(names)

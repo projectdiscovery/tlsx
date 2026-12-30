@@ -104,6 +104,46 @@ func TestStandardWriter_formatStandardPrefixWithProbes(t *testing.T) {
 			want: "example.com:443 [a.example.com]\n",
 		},
 		{
+			name: "san and cn without a common name",
+			opts: &clients.Options{NoColor: true, SAN: true, CN: true},
+			resp: func() *clients.Response {
+				r := baseResp()
+				r.SubjectCN = ""
+				return r
+			},
+			want: "example.com:443 [a.example.com]\n",
+		},
+		{
+			name: "resp only without a common name",
+			opts: &clients.Options{NoColor: true, SAN: true, CN: true, RespOnly: true},
+			resp: func() *clients.Response {
+				r := baseResp()
+				r.SubjectCN = ""
+				return r
+			},
+			want: "a.example.com\n",
+		},
+		{
+			name: "cn without a common name",
+			opts: &clients.Options{NoColor: true, CN: true},
+			resp: func() *clients.Response {
+				r := baseResp()
+				r.SubjectCN = ""
+				return r
+			},
+			want: "",
+		},
+		{
+			name: "cn with a blank common name",
+			opts: &clients.Options{NoColor: true, CN: true},
+			resp: func() *clients.Response {
+				r := baseResp()
+				r.SubjectCN = " "
+				return r
+			},
+			want: "",
+		},
+		{
 			name: "san with empty sans and tls version",
 			opts: &clients.Options{NoColor: true, SAN: true, TLSVersion: true},
 			resp: func() *clients.Response {
