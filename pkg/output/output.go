@@ -15,6 +15,7 @@ import (
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/clients"
 	"github.com/projectdiscovery/utils/errkit" //nolint
 	mapsutil "github.com/projectdiscovery/utils/maps"
+	boom "github.com/tylertreat/BoomFilters"
 	"golang.org/x/exp/maps"
 )
 
@@ -25,6 +26,10 @@ var (
 	// ex: google.com and youtube.com may have same wildcard certificate or some overlapping domains
 	globalDedupe = mapsutil.NewSyncLockMap[string, struct{}]()
 )
+
+// streamDedupeSize is how many hostnames are remembered at most in CT logs
+// mode, the same as the number of certificates the CT logs service remembers.
+const streamDedupeSize = 1_000_000
 
 // Writer is an interface which writes output to somewhere for katana events.
 type Writer interface {
@@ -42,6 +47,10 @@ type StandardWriter struct {
 	aurora      aurora.Aurora
 	outputFile  *fileWriter
 	outputMutex *sync.Mutex
+	// streamDedupe replaces globalDedupe in CT logs mode, where the hostnames
+	// never end. It has a fixed size: a new hostname can take the place of an
+	// earlier one, which is then printed again if it comes back.
+	streamDedupe *boom.InverseBloomFilter
 
 	options *clients.Options
 }
@@ -63,11 +72,17 @@ func New(options *clients.Options) (Writer, error) {
 		outputMutex: &sync.Mutex{},
 		options:     options,
 	}
+	if options.CTLogs && options.DisplayDns && !options.JSON {
+		writer.streamDedupe = boom.NewInverseBloomFilter(streamDedupeSize)
+	}
 	return writer, nil
 }
 
 // Write writes the event to file and/or screen.
 func (w *StandardWriter) Write(event *clients.Response) error {
+	w.outputMutex.Lock()
+	defer w.outputMutex.Unlock()
+
 	var data []byte
 	var err error
 
@@ -85,8 +100,6 @@ func (w *StandardWriter) Write(event *clients.Response) error {
 		return nil
 	}
 
-	w.outputMutex.Lock()
-	defer w.outputMutex.Unlock()
 	_, _ = os.Stdout.Write(data)
 	_, _ = os.Stdout.Write([]byte("\n"))
 	if w.outputFile != nil {
@@ -114,6 +127,18 @@ func (w *StandardWriter) formatJSON(output *clients.Response) ([]byte, error) {
 	return jsoniter.Marshal(output)
 }
 
+// alreadyPrinted reports whether the hostname was printed before, and remembers it.
+func (w *StandardWriter) alreadyPrinted(hname string) bool {
+	if w.streamDedupe != nil {
+		return w.streamDedupe.TestAndAdd([]byte(hname))
+	}
+	if _, ok := globalDedupe.Get(hname); ok {
+		return true
+	}
+	_ = globalDedupe.Set(hname, struct{}{})
+	return false
+}
+
 // formatStandard formats the output for standard client formatting
 func (w *StandardWriter) formatStandard(output *clients.Response) ([]byte, error) {
 	if output == nil {
@@ -133,10 +158,9 @@ func (w *StandardWriter) formatStandard(output *clients.Response) ([]byte, error
 			return nil, nil
 		}
 		for _, hname := range cert.Domains {
-			if _, ok := globalDedupe.Get(hname); ok {
+			if w.alreadyPrinted(hname) {
 				continue
 			}
-			_ = globalDedupe.Set(hname, struct{}{})
 			builder.WriteString(sanitizeOutputText(hname))
 			builder.WriteString("\n")
 		}

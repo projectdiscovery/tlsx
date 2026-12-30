@@ -362,7 +362,7 @@ func (r *Runner) executeCTLogsMode() error {
 				meta.SourceDesc, meta.Index, meta.TreeSize, progressPercent, meta.Lag, meta.LogURL)
 		}
 
-		resp := ctlogs.ConvertCertificateToResponseWithMeta(cert, meta.SourceDesc, r.options.Cert, &meta)
+		resp := r.ctLogResponse(cert, meta)
 		if resp == nil {
 			return
 		}
@@ -396,6 +396,16 @@ func (r *Runner) executeCTLogsMode() error {
 
 	// Block indefinitely (until SIGINT/SIGTERM) as streaming is async.
 	select {}
+}
+
+// ctLogResponse converts a certificate from a CT log to a response, with its
+// unique domains if -dns asks for them. It returns nil if there is no hostname.
+func (r *Runner) ctLogResponse(cert *x509.Certificate, meta ctlogs.EntryMeta) *clients.Response {
+	resp := ctlogs.ConvertCertificateToResponseWithMeta(cert, meta.SourceDesc, r.options.Cert, &meta)
+	if resp != nil && r.options.DisplayDns {
+		resp.Domains = clients.GetUniqueDomainsFromCert(resp.CertificateResponse)
+	}
+	return resp
 }
 
 // processInputElementWorker processes an element from input
