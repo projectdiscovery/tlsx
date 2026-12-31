@@ -170,3 +170,21 @@ func TestGetJa3sHashSyntheticFallback(t *testing.T) {
 func TestGetJa3sHashNil(t *testing.T) {
 	require.Empty(t, GetJa3sHash(nil))
 }
+
+func TestGetJa3HashNil(t *testing.T) {
+	require.Empty(t, GetJa3Hash(nil))
+}
+
+func TestGetJa3HashUnknownExtensionsShortEntry(t *testing.T) {
+	ch := &tls.ClientHello{
+		Version:      tls.VersionTLS12,
+		CipherSuites: []tls.CipherSuiteID{0xc02f},
+		UnknownExtensions: [][]byte{
+			{0x00, 0x10, 0x00, 0x00}, // extension 16 (ALPN)
+			{},                       // empty entry, must be skipped safely
+			{0x01},                   // 1-byte entry, must be skipped safely
+		},
+	}
+
+	require.Equal(t, md5Hex("771,49199,16,,"), GetJa3Hash(ch))
+}

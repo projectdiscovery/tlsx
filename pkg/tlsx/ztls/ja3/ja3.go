@@ -32,6 +32,10 @@ const (
 // GetJa3Hash computes the JA3 fingerprint hash from a TLS ClientHello message.
 // It structures the fingerprint as: SSLVersion,Cipher,SSLExtension,EllipticCurve,EllipticCurvePointFormat
 func GetJa3Hash(clientHello *tls.ClientHello) string {
+	if clientHello == nil {
+		return ""
+	}
+
 	byteString := make([]byte, 0)
 
 	// Version
@@ -101,6 +105,9 @@ func GetJa3Hash(clientHello *tls.ClientHello) string {
 
 	if len(clientHello.UnknownExtensions) > 0 {
 		for _, ext := range clientHello.UnknownExtensions {
+			if len(ext) < 2 {
+				continue
+			}
 			exType := uint16(ext[0])<<8 | uint16(ext[1])
 			byteString = appendExtension(byteString, exType)
 		}
