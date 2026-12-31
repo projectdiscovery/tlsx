@@ -9,13 +9,16 @@ import (
 	"errors"
 	"math/big"
 	"net"
+	"net/url"
 	"strings"
 	"time"
 
+	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/tlsx/pkg/tlsx/starttls"
 	"github.com/projectdiscovery/utils/errkit"
 	iputil "github.com/projectdiscovery/utils/ip"
 	mapsutil "github.com/projectdiscovery/utils/maps"
+	"golang.org/x/net/proxy"
 )
 
 func Convertx509toResponse(options *Options, hostname string, cert *x509.Certificate, showcert bool) *CertificateResponse {
@@ -136,6 +139,32 @@ func IntersectStringSlices(s1 []string, s2 []string) []string {
 		}
 	}
 	return res
+}
+
+// FastdialerOptions builds fastdialer options from o's Timeout, Proxy, and
+// Resolvers fields.
+func (o *Options) FastdialerOptions() (fastdialer.Options, error) {
+	dialerOpts := fastdialer.DefaultOptions
+	if o.Timeout > 0 {
+		dialerOpts.DialerTimeout = time.Duration(o.Timeout) * time.Second
+	}
+	if o.Proxy != "" {
+		proxyURL, err := url.Parse(o.Proxy)
+		if err != nil {
+			return dialerOpts, errkit.Wrap(err, "could not parse proxy")
+		}
+		dialer, err := proxy.FromURL(proxyURL, &net.Dialer{
+			Timeout: dialerOpts.DialerTimeout,
+		})
+		if err != nil {
+			return dialerOpts, errkit.Wrap(err, "could not create proxy dialer")
+		}
+		dialerOpts.ProxyDialer = &dialer
+	}
+	if len(o.Resolvers) > 0 {
+		dialerOpts.BaseResolvers = o.Resolvers
+	}
+	return dialerOpts, nil
 }
 
 // Dialer returns the dialer scan connections are opened with. With StartTLS

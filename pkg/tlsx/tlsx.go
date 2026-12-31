@@ -135,11 +135,22 @@ func New(options *clients.Options) (*Service, error) {
 		options:  options,
 		scanMode: mode,
 	}
+	createdDialer := false
 	if options.Fastdialer == nil {
-		var err error
-		options.Fastdialer, err = fastdialer.NewDialer(fastdialer.DefaultOptions)
+		dialerOpts, err := options.FastdialerOptions()
 		if err != nil {
 			return nil, err
+		}
+		options.Fastdialer, err = fastdialer.NewDialer(dialerOpts)
+		if err != nil {
+			return nil, err
+		}
+		createdDialer = true
+	}
+	cleanupDialer := func() {
+		if createdDialer {
+			options.Fastdialer.Close()
+			options.Fastdialer = nil
 		}
 	}
 
@@ -154,9 +165,11 @@ func New(options *clients.Options) (*Service, error) {
 		service.client, err = auto.New(options)
 	}
 	if err != nil {
+		cleanupDialer()
 		return nil, errorutil.NewWithTag("auto", "could not create tls service").Wrap(err) //nolint
 	}
 	if _, ok := service.client.(groupEnumerator); options.TlsGroupsEnum && !ok {
+		cleanupDialer()
 		return nil, errkit.Newf("group-enum is not supported with %v scan mode (supported: ctls, auto)", mode)
 	}
 	return service, nil
