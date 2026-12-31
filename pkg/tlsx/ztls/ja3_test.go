@@ -34,9 +34,12 @@ func TestJa3EarlyClientCertAlertNoPanic(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ln, err := net.Listen("tcp", "127.0.0.1:0")
 			require.NoError(t, err)
-			defer ln.Close() //nolint:errcheck
 
 			done := make(chan struct{})
+			t.Cleanup(func() {
+				_ = ln.Close()
+				<-done
+			})
 			go func() {
 				defer close(done)
 				conn, acceptErr := ln.Accept()
@@ -55,7 +58,6 @@ func TestJa3EarlyClientCertAlertNoPanic(t *testing.T) {
 			require.NoError(t, err)
 
 			resp, err := client.ConnectWithOptions(host, host, port, clients.ConnectOptions{})
-			<-done
 			require.NoError(t, err)
 			require.NotNil(t, resp)
 			require.Empty(t, resp.Ja3Hash)
