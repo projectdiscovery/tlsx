@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -26,12 +27,13 @@ const maxFetchedBody = 64 << 20
 
 // crlCache keeps the revoked serials of recently used CRLs, keyed by URL.
 type crlCache struct {
-	mu       sync.Mutex
-	entries  int
-	order    *list.List // front is the most recently used
-	byURL    map[string]*list.Element
-	inflight map[string]*crlFetch
-	limit    int
+	mu             sync.Mutex
+	entries        int
+	order          *list.List // front is the most recently used
+	byURL          map[string]*list.Element
+	inflight       map[string]*crlFetch
+	limit          int
+	onWaitInflight func() // test hook invoked right before blocking on an inflight fetch
 }
 
 type cachedCRL struct {
@@ -107,7 +109,11 @@ func (c *crlCache) fetch(cert *x509.Certificate, url string, now time.Time) (*ca
 		return crl, nil
 	}
 	if call, ok := c.inflight[url]; ok {
+		onWait := c.onWaitInflight
 		c.mu.Unlock()
+		if onWait != nil {
+			onWait()
+		}
 		<-call.done
 		return call.crl, call.err
 	}
@@ -115,16 +121,30 @@ func (c *crlCache) fetch(cert *x509.Certificate, url string, now time.Time) (*ca
 	c.inflight[url] = call
 	c.mu.Unlock()
 
-	crl, err := fetchCRL(cert, url)
+	var (
+		crl *cachedCRL
+		err error
+	)
+	defer func() {
+		rec := recover()
+		if rec != nil {
+			crl = nil
+			err = fmt.Errorf("CRL fetch panicked: %v", rec)
+		}
+		c.mu.Lock()
+		delete(c.inflight, url)
+		call.crl, call.err = crl, err
+		close(call.done)
+		c.mu.Unlock()
+		if rec != nil {
+			panic(rec)
+		}
+	}()
+
+	crl, err = fetchCRL(cert, url)
 	if err == nil && now.Before(crl.nextUpdate) {
 		c.put(crl)
 	}
-
-	c.mu.Lock()
-	delete(c.inflight, url)
-	call.crl, call.err = crl, err
-	close(call.done)
-	c.mu.Unlock()
 	return crl, err
 }
 

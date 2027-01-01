@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"fmt"
 	"math/big"
 	"net/http"
@@ -315,4 +316,70 @@ func TestIsTLSRevokedSkipsLDAPAndChecksNextDistributionPoint(t *testing.T) {
 	assert.True(t, IsTLSRevoked(&Options{Revoked: true}, leaf(5)))
 	assert.True(t, IsTLSRevoked(&Options{Revoked: true, HardFail: true}, leaf(5)))
 	assert.False(t, IsTLSRevoked(&Options{Revoked: true, HardFail: true}, leaf(6)))
+}
+
+type panicOnceRoundTripper struct {
+	panicked atomic.Bool
+	entered  chan struct{}
+	release  chan struct{}
+}
+
+func (rt *panicOnceRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if rt.panicked.CompareAndSwap(false, true) {
+		close(rt.entered)
+		<-rt.release
+		panic("boom in CRL transport")
+	}
+	return nil, errors.New("unexpected retry")
+}
+
+func TestCRLCacheFetchPanicUnblocksWaiters(t *testing.T) {
+	origClient := revoke.HTTPClient
+	t.Cleanup(func() { revoke.HTTPClient = origClient })
+
+	rt := &panicOnceRoundTripper{
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	revoke.HTTPClient = &http.Client{Transport: rt}
+
+	cache := newCRLCache(8)
+	waiterJoined := make(chan struct{})
+	cache.onWaitInflight = func() { close(waiterJoined) }
+	now := time.Now()
+	const crlURL = "http://crl.example.test/panic.crl"
+
+	leaderDone := make(chan any, 1)
+	go func() {
+		defer func() { leaderDone <- recover() }()
+		_, _ = cache.fetch(nil, crlURL, now)
+	}()
+	<-rt.entered
+
+	waiterDone := make(chan error, 1)
+	go func() {
+		crl, err := cache.fetch(nil, crlURL, now)
+		if crl != nil && err == nil {
+			waiterDone <- errors.New("expected error for panicked leader fetch")
+			return
+		}
+		waiterDone <- err
+	}()
+	<-waiterJoined
+	close(rt.release)
+
+	require.Equal(t, "boom in CRL transport", <-leaderDone)
+
+	select {
+	case err := <-waiterDone:
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "panicked")
+	case <-time.After(1 * time.Second):
+		t.Fatal("waiter hung forever after leader CRL fetch panicked")
+	}
+
+	cache.mu.Lock()
+	_, stuck := cache.inflight[crlURL]
+	cache.mu.Unlock()
+	require.False(t, stuck, "inflight entry left behind after panic")
 }
