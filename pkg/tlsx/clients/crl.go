@@ -134,8 +134,9 @@ func isLDAPURL(rawURL string) bool {
 }
 
 // isRevokedByCRL checks cert against each of its CRL distribution points, the
-// way cfssl does: LDAP/LDAPS URLs are skipped, and a CRL that cannot be fetched or
+// way cfssl does: LDAP URLs are skipped, and a CRL that cannot be fetched or
 // whose signature does not verify against the issuer leaves the status unknown.
+// Unlike cfssl, it also skips LDAPS URLs, which cfssl fails to fetch.
 func isRevokedByCRL(cert *x509.Certificate, now time.Time) (revoked, ok bool) {
 	if cert.SerialNumber == nil {
 		return false, false
