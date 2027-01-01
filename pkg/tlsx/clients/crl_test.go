@@ -303,16 +303,18 @@ func TestIsTLSRevokedSkipsLDAPAndChecksNextDistributionPoint(t *testing.T) {
 	crls = newCRLCache(100)
 	defer func() { crls = saved }()
 
-	leaf := func(serial int64) *x509.Certificate {
+	leaf := func(serial *big.Int) *x509.Certificate {
 		return &x509.Certificate{
-			SerialNumber:          big.NewInt(serial),
+			SerialNumber:          serial,
 			NotBefore:             now.Add(-time.Hour),
 			NotAfter:              now.Add(time.Hour),
-			CRLDistributionPoints: []string{"ldap:///CN=test-ca", server.URL + "/ca.crl"},
-			IssuingCertificateURL: []string{server.URL + "/ca.der"},
+			CRLDistributionPoints: []string{"ldap:///CN=test-ca", "ldaps://ad.example.com/CN=test-ca", "LDAPS:///CN=test-ca", server.URL + "/ca.crl"},
+			IssuingCertificateURL: []string{"ldaps://ad.example.com/CN=ca", server.URL + "/ca.der"},
 		}
 	}
-	assert.True(t, IsTLSRevoked(&Options{Revoked: true}, leaf(5)))
-	assert.True(t, IsTLSRevoked(&Options{Revoked: true, HardFail: true}, leaf(5)))
-	assert.False(t, IsTLSRevoked(&Options{Revoked: true, HardFail: true}, leaf(6)))
+	assert.True(t, IsTLSRevoked(&Options{Revoked: true}, leaf(big.NewInt(5))))
+	assert.True(t, IsTLSRevoked(&Options{Revoked: true, HardFail: true}, leaf(big.NewInt(5))))
+	assert.False(t, IsTLSRevoked(&Options{Revoked: true, HardFail: true}, leaf(big.NewInt(6))))
+	assert.False(t, IsTLSRevoked(&Options{Revoked: true}, leaf(nil)))
+	assert.True(t, IsTLSRevoked(&Options{Revoked: true, HardFail: true}, leaf(nil)))
 }
