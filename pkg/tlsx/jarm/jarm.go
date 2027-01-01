@@ -2,8 +2,10 @@ package jarm
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"strings"
 	"time"
@@ -89,8 +91,7 @@ func HashWithDialerAndSNIContext(ctx context.Context, dialer connpool.Dialer, ho
 				return
 			}
 			_ = conn.SetReadDeadline(time.Now().Add(timeout))
-			buff := make([]byte, 1484)
-			_, _ = conn.Read(buff)
+			buff := readServerHello(conn)
 			_ = conn.Close()
 			ans, err := gojarm.ParseServerHello(buff, probe)
 			if err != nil {
@@ -105,4 +106,30 @@ func HashWithDialerAndSNIContext(ctx context.Context, dialer connpool.Dialer, ho
 	}
 	hash := gojarm.RawHashToFuzzyHash(strings.Join(results, ","))
 	return hash, nil
+}
+
+// readServerHello reads the TLS Handshake record header and body up to 1484
+// bytes so fragmented ServerHello responses are reassembled before parsing and
+// truncated reads are never zero-padded.
+func readServerHello(conn net.Conn) []byte {
+	buff := make([]byte, 1484)
+	n, _ := io.ReadFull(conn, buff[:5])
+	if n < 5 || buff[0] != 22 {
+		return buff[:n]
+	}
+	want := int(binary.BigEndian.Uint16(buff[3:5]))
+	if want > len(buff)-5 {
+		want = len(buff) - 5
+	}
+	if want == 0 {
+		return buff[:n]
+	}
+	m, err := io.ReadFull(conn, buff[5:5+want])
+	if m < want || err != nil {
+		return buff[:5+m]
+	}
+	// Return the full 1484-byte buffer once the ServerHello record is complete:
+	// jarm-go rejects slices shorter than 85 bytes in ExtractExtensionInfo even
+	// when a valid TLS 1.2 ServerHello fits in fewer bytes (e.g. 72 bytes).
+	return buff
 }
