@@ -344,6 +344,8 @@ func TestCRLCacheFetchPanicUnblocksWaiters(t *testing.T) {
 	revoke.HTTPClient = &http.Client{Transport: rt}
 
 	cache := newCRLCache(8)
+	waiterJoined := make(chan struct{})
+	cache.onWaitInflight = func() { close(waiterJoined) }
 	now := time.Now()
 	const crlURL = "http://crl.example.test/panic.crl"
 
@@ -363,18 +365,7 @@ func TestCRLCacheFetchPanicUnblocksWaiters(t *testing.T) {
 		}
 		waiterDone <- err
 	}()
-	// Wait until waiter joins the inflight entry
-	deadline := time.Now().Add(500 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		cache.mu.Lock()
-		_, exists := cache.inflight[crlURL]
-		cache.mu.Unlock()
-		if exists {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	time.Sleep(25 * time.Millisecond)
+	<-waiterJoined
 	close(rt.release)
 
 	require.Equal(t, "boom in CRL transport", <-leaderDone)

@@ -27,12 +27,13 @@ const maxFetchedBody = 64 << 20
 
 // crlCache keeps the revoked serials of recently used CRLs, keyed by URL.
 type crlCache struct {
-	mu       sync.Mutex
-	entries  int
-	order    *list.List // front is the most recently used
-	byURL    map[string]*list.Element
-	inflight map[string]*crlFetch
-	limit    int
+	mu             sync.Mutex
+	entries        int
+	order          *list.List // front is the most recently used
+	byURL          map[string]*list.Element
+	inflight       map[string]*crlFetch
+	limit          int
+	onWaitInflight func() // test hook invoked right before blocking on an inflight fetch
 }
 
 type cachedCRL struct {
@@ -108,7 +109,11 @@ func (c *crlCache) fetch(cert *x509.Certificate, url string, now time.Time) (*ca
 		return crl, nil
 	}
 	if call, ok := c.inflight[url]; ok {
+		onWait := c.onWaitInflight
 		c.mu.Unlock()
+		if onWait != nil {
+			onWait()
+		}
 		<-call.done
 		return call.crl, call.err
 	}
