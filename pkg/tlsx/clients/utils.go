@@ -102,7 +102,7 @@ func GetUniqueDomainsFromCert(resp *CertificateResponse) []string {
 		}
 		domains[trimWildcardPrefix(domain)] = struct{}{}
 	}
-	if resp.SubjectCN != "" {
+	if resp.SubjectCN != "" && net.ParseIP(resp.SubjectCN) == nil {
 		domains[trimWildcardPrefix(resp.SubjectCN)] = struct{}{}
 	}
 	return mapsutil.GetKeys(domains)
