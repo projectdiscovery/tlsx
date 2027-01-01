@@ -821,3 +821,31 @@ func TestOpenSSLSetupNoUserCacheDir(t *testing.T) { //nolint:paralleltest // set
 		})
 	}
 }
+
+// A server that handles one connection at a time does not reach the handshake
+// of s_client while another connection to it is open.
+func TestConnectWithOptionsServerHandlingOneConnectionAtATime(t *testing.T) {
+	leaf, leafKey := issueCert(t, "localhost", true, nil, nil)
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		Certificates: []tls.Certificate{{PrivateKey: leafKey, Certificate: [][]byte{leaf.Raw}}},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = io.Copy(io.Discard, conn)
+			_ = conn.Close()
+		}
+	}()
+	host, port, err := net.SplitHostPort(listener.Addr().String())
+	require.NoError(t, err)
+
+	response := scanWithOpenSSL(t, host, port)
+
+	require.Equal(t, host, response.IP)
+	require.Equal(t, "localhost", response.SubjectCN)
+}
