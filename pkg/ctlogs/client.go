@@ -55,9 +55,7 @@ func (o *ClientOptions) applyDefaults() {
 	if o.MaxBackoff == 0 {
 		o.MaxBackoff = 60 * time.Second
 	}
-	if o.Sleep == nil {
-		o.Sleep = time.Sleep
-	}
+	// Leave Sleep nil when unset so GetEntries uses a cancellable time.Timer.
 }
 
 // CTLogClient is a thin wrapper over certificate-transparency-go's LogClient
@@ -190,6 +188,21 @@ func (c *CTLogClient) GetEntries(ctx context.Context, start, end uint64) ([]ct.L
 		// Wait then retry, but give up as soon as the context is cancelled so
 		// shutdown does not have to sit out the whole backoff.
 		wait := backoff.Next()
+		if c.opts.Sleep == nil {
+			timer := time.NewTimer(wait)
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				return nil, ctx.Err()
+			}
+			continue
+		}
 		slept := make(chan struct{})
 		go func() {
 			c.opts.Sleep(wait)
