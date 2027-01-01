@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -115,16 +116,30 @@ func (c *crlCache) fetch(cert *x509.Certificate, url string, now time.Time) (*ca
 	c.inflight[url] = call
 	c.mu.Unlock()
 
-	crl, err := fetchCRL(cert, url)
+	var (
+		crl *cachedCRL
+		err error
+	)
+	defer func() {
+		rec := recover()
+		if rec != nil {
+			crl = nil
+			err = fmt.Errorf("CRL fetch panicked: %v", rec)
+		}
+		c.mu.Lock()
+		delete(c.inflight, url)
+		call.crl, call.err = crl, err
+		close(call.done)
+		c.mu.Unlock()
+		if rec != nil {
+			panic(rec)
+		}
+	}()
+
+	crl, err = fetchCRL(cert, url)
 	if err == nil && now.Before(crl.nextUpdate) {
 		c.put(crl)
 	}
-
-	c.mu.Lock()
-	delete(c.inflight, url)
-	call.crl, call.err = crl, err
-	close(call.done)
-	c.mu.Unlock()
 	return crl, err
 }
 
