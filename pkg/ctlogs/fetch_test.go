@@ -15,6 +15,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -673,5 +674,71 @@ func TestGetEntriesEmptyLeafInputRetriesInsteadOfAdvancing(t *testing.T) {
 	}
 	if len(entries) != 1 || entries[0].X509Cert == nil || entries[0].X509Cert.Subject.CommonName != "after-schema-glitch.example.com" {
 		t.Fatalf("unexpected entries: %+v", entries)
+	}
+}
+
+func TestGetEntriesCancelDoesNotLeakDefaultBackoffGoroutine(t *testing.T) {
+	entered := make(chan struct{}, 20)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+
+	const workers = 10
+	httpClient := srv.Client()
+	if tr, ok := httpClient.Transport.(*http.Transport); ok {
+		cloned := tr.Clone()
+		cloned.DisableKeepAlives = true
+		httpClient = &http.Client{Transport: cloned, Timeout: 5 * time.Second}
+	}
+
+	clients := make([]*CTLogClient, workers)
+	for i := range clients {
+		c, err := NewCTLogClient(
+			CTLogInfo{URL: srv.URL, Description: "failing log"},
+			WithHTTPClient(httpClient),
+			WithMaxBackoff(5*time.Second),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		clients[i] = c
+	}
+
+	// Settle any runtime goroutines before capturing the baseline.
+	time.Sleep(20 * time.Millisecond)
+	base := runtime.NumGoroutine()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for _, c := range clients {
+		go func(c *CTLogClient) {
+			defer wg.Done()
+			_, _ = c.GetEntries(ctx, 0, 1)
+		}(c)
+	}
+
+	for range workers {
+		select {
+		case <-entered:
+		case <-time.After(3 * time.Second):
+			cancel()
+			t.Fatal("timed out waiting for CT log retries to enter backoff")
+		}
+	}
+	time.Sleep(20 * time.Millisecond) // let each worker enter backoff sleep
+	cancel()
+	wg.Wait()
+
+	// Wait briefly for scheduler teardown, still well before the 250ms minimum jittered backoff.
+	time.Sleep(30 * time.Millisecond)
+	after := runtime.NumGoroutine()
+	if after > base+2 {
+		t.Fatalf("goroutines leaked after cancel: baseline=%d after=%d", base, after)
 	}
 }
